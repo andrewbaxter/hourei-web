@@ -7,8 +7,9 @@ progress reports are all derived from it by export.
 
 Status: library, first encoding (Banking Act, Chapter 7-6 registration rules),
 IR export, Rust interpreter checked against Lean, static explorer with forms,
-MCP server (stdio and HTTP), bring-your-own-key assistant in the explorer. The
-agent pipeline is not started.
+MCP server (stdio and HTTP), bring-your-own-key assistant in the explorer,
+agent runner with a compile-and-feed-back loop (tested with canned answers; not
+yet run against the API).
 
 ## Layout
 
@@ -32,6 +33,8 @@ crates/
   cli/                `horei`: check-vectors, list, form, eval, site
   wasm/               browser bindings (wasm-bindgen)
   server/             `horei-server`: MCP over stdio or HTTP (htwrap), static host for the site
+  agents/             `horei-agents`: encoding agents — prompt, build, feed back, record
+agents/               GUIDE.md (the agents' instructions); state.json and transcripts/ are generated
 site/                 static explorer (index.html, app.js, ai.js, style.css); data/ and pkg/ are generated
 snapshots/<lawId>/    pinned e-Gov XML the encodings were written against
 flake.nix             Lean toolchain, crane builds (native and wasm staged separately), checks, site
@@ -82,6 +85,19 @@ flake.nix             Lean toolchain, crane builds (native and wasm staged separ
    user's key; nothing passes through the site's host. The SDK is loaded from
    esm.sh at a pinned version only when that page is opened, so the rest of the
    site has no third-party runtime dependency.
+
+9. **Agents.** `horei-agents plan <lawId>` lists articles with unencoded
+   elements. `horei-agents run <lawId> <article>` sends the guide, the law's
+   existing vocabulary and the article text (every element prefixed with its
+   citation path) to a model, writes the two files it returns into the Lake
+   project, runs `lake build`, and sends compiler errors and linter warnings
+   back until the build is clean; then the exported vectors are run through the
+   interpreter and any new declaration without IR is sent back too. A final
+   pass asks the model to translate the Lean back into Japanese prose and list
+   where it is narrower or broader than the statute, saved with the transcript
+   for the human reviewer. Failed attempts are rolled out of the tree. There is
+   no official Rust SDK, so the Messages API is called over plain HTTP.
+   `--fake-response FILE` exercises the loop without a key.
 
 ## Conventions
 
@@ -139,6 +155,8 @@ wasm-bindgen --target web --out-dir site/pkg --out-name horei \
 python3 -m http.server -d site   # open http://localhost:8000/
 cargo run -p horei-server -- --data site/data serve --static site   # same, plus MCP at /mcp
 cargo run -p horei-server -- --data site/data mcp-stdio             # for local MCP clients
+cargo run -p horei-agents -- plan 356AC0000000059 --article 52_61    # what is left to encode
+ANTHROPIC_API_KEY=… cargo run -p horei-agents -- run 356AC0000000059 52_61_7
 ```
 
 Or all at once: `nix build .#site` produces the deployable directory, and

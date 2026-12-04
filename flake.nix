@@ -39,7 +39,7 @@
           ${lib.concatMapStrings (c: "cp -r ${./crates}/${c} $out/crates/${c}\n") crates}
         '';
 
-        nativeSrc = stageCrates "native" [ "api" "eval" "cli" "server" ];
+        nativeSrc = stageCrates "native" [ "api" "eval" "cli" "server" "agents" ];
         wasmSrc = stageCrates "wasm" [ "api" "eval" "wasm" ];
 
         # Staged sources are derivations, so crane cannot read their manifests

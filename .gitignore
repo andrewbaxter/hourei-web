@@ -5,3 +5,5 @@ result-*
 target/
 site/pkg/
 site/data/
+agents/state.json
+agents/transcripts/
