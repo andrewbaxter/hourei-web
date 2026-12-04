@@ -99,6 +99,15 @@ flake.nix             Lean toolchain, crane builds (native and wasm staged separ
    no official Rust SDK, so the Messages API is called over plain HTTP.
    `--fake-response FILE` exercises the loop without a key; `queue <lawId>`
    works through every article with unencoded elements, largest first.
+   Cost: the guide and the law's vocabulary go as cached system blocks;
+   `--model` is a ladder (default `claude-haiku-5-5,claude-sonnet-5-5,claude-opus-5-5`)
+   and a stronger model takes over the same conversation only after the cheaper
+   one has spent its `--attempts`; `--review-model` picks who writes the
+   back-translation review (default: top of the ladder). `--workers N` runs N
+   articles at once, each in its own copy of the Lake tree under `agents/work/`,
+   and integrates each success into the main tree one at a time, rebuilding
+   there so two workers cannot land clashing names. Token use is recorded per
+   task and summed by `status`.
 
 ## Conventions
 

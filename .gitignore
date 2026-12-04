@@ -7,3 +7,4 @@ site/pkg/
 site/data/
 agents/state.json
 agents/transcripts/
+agents/work/
