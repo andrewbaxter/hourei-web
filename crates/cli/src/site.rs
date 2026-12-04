@@ -76,7 +76,24 @@ pub struct LawFile {
     pub revision_id: String,
     pub law_num: String,
     pub title: String,
+    /// e-Gov `LawType`, mapped onto `SourceKind` where it fits.
+    pub kind: Option<horei_api::SourceKind>,
     pub root: Node,
+}
+
+/// e-Gov's `LawType` attribute on `<Law>` → our source tier.
+fn kind_of(law_type: &str) -> Option<horei_api::SourceKind> {
+    use horei_api::SourceKind::*;
+    Some(match law_type {
+        "Constitution" => Constitution,
+        "Act" => Act,
+        "CabinetOrder" => CabinetOrder,
+        "ImperialOrder" => CabinetOrder,
+        "MinisterialOrdinance" => Ordinance,
+        "Rule" => Rule,
+        "Misc" => PublicNotice,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -226,6 +243,16 @@ pub fn law_file(
     let law_num = find("LawNum").map(text_of).unwrap_or_default();
     let title = find("LawTitle").map(text_of).unwrap_or_default();
     let body = find("LawBody").context("no LawBody")?;
+    let kind = export
+        .instruments
+        .iter()
+        .find(|i| i.law_id == law_id)
+        .map(|i| i.kind)
+        .or_else(|| {
+            find("Law")
+                .and_then(|l| l.attribute("LawType"))
+                .and_then(kind_of)
+        });
 
     let mut cited: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for d in &export.decls {
@@ -278,6 +305,7 @@ pub fn law_file(
             revision_id,
             law_num,
             title,
+            kind,
             root: root_node,
         },
         counts,
@@ -323,16 +351,11 @@ pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
                     .unwrap_or(false)
             })
             .count();
-        let kind = export
-            .instruments
-            .iter()
-            .find(|i| i.law_id == law.law_id)
-            .map(|i| i.kind);
         entries.push(IndexEntry {
             law_id: law.law_id.clone(),
             revision_id: law.revision_id.clone(),
             title: law.title.clone(),
-            kind,
+            kind: law.kind,
             counts,
             decls,
         });
