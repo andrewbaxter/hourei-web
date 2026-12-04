@@ -351,6 +351,14 @@ pub fn graph(cfg: &Config) -> Graph {
         }
         .build()
         .set_project(cfg.project.as_str())
+        // The schema calls `metadata` optional, but the provider rejects a
+        // mapping without one; the namespace is the project.
+        .set_metadata(Field::list([
+            BuildGoogleCloudRunDomainMappingInputsMetadata {
+                namespace: cfg.project.as_str().into(),
+            }
+            .build(),
+        ]))
         .after(EventRef::Node(verified.base().node.clone()))
         .add(&mut graph);
         for (key, type_, addrs) in [("a", "A", FRONTEND_A), ("aaaa", "AAAA", FRONTEND_AAAA)] {
