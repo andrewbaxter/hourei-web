@@ -31,7 +31,19 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout always creates a SHA-1 repository, which cannot hold
+      # this SHA-256 one ("couldn't find remote ref"); check out by hand. The
+      # token header is what actions/checkout would persist, for pushing.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          WANT: ${{ github.sha }}
+        run: |
+          git init -q --object-format=sha256 .
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 origin "+${WANT}:refs/remotes/origin/ci"
+          git checkout -q -B ci origin/ci
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
@@ -53,7 +65,19 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout always creates a SHA-1 repository, which cannot hold
+      # this SHA-256 one ("couldn't find remote ref"); check out by hand. The
+      # token header is what actions/checkout would persist, for pushing.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          WANT: ${{ github.sha }}
+        run: |
+          git init -q --object-format=sha256 .
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 origin "+${WANT}:refs/remotes/origin/ci"
+          git checkout -q -B ci origin/ci
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
@@ -79,7 +103,19 @@ jobs:
       id-token: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout always creates a SHA-1 repository, which cannot hold
+      # this SHA-256 one ("couldn't find remote ref"); check out by hand. The
+      # token header is what actions/checkout would persist, for pushing.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          WANT: ${{ github.sha }}
+        run: |
+          git init -q --object-format=sha256 .
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 origin "+${WANT}:refs/remotes/origin/ci"
+          git checkout -q -B ci origin/ci
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
@@ -147,9 +183,19 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
+      # actions/checkout always creates a SHA-1 repository, which cannot hold
+      # this SHA-256 one ("couldn't find remote ref"); check out by hand. The
+      # token header is what actions/checkout would persist, for pushing.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          WANT: refs/heads/main
+        run: |
+          git init -q --object-format=sha256 .
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 origin "+${WANT}:refs/remotes/origin/ci"
+          git checkout -q -B main origin/ci
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
