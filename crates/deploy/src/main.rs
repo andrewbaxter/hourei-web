@@ -1,16 +1,21 @@
 //! `horei-deploy`: the Cloud Run deployment as an adastra program.
 //!
+//! Everything the deployment does happens here, so CI only runs this: the
+//! flake is evaluated (no build) for the image and the checks, and the graph
+//! builds them when they changed (see `nix.rs`), checks before pushing.
+//!
 //! State lives in a GCS bucket (locked and revisioned by object generation).
 //! After `apply`, `destroy` and `refresh` a sanitized copy of the state, with
 //! every sensitive value replaced by a salted hash, is written next to it in
-//! the bucket and to `--sanitized` locally; CI commits that file so pull
-//! requests can `diff --against deploy/state.sanitized.json` without any
-//! access to the real state.
+//! the bucket (and to `--sanitized` if given); pull requests run
+//! `diff --against-sanitized --comment`, which never reads the real state.
 
 mod auth;
 mod gcs;
+mod github;
 mod graph;
 mod image;
+mod nix;
 #[cfg(test)]
 mod tests;
 
@@ -52,7 +57,14 @@ struct Cli {
     /// Service name (also the Artifact Registry repository).
     #[arg(long, env = "HOREI_SERVICE", default_value = "horei")]
     name: String,
-    /// Docker archive to push (from `nix build .#image`).
+    /// Flake whose `image` is deployed and whose `deploy-checks` must build
+    /// first. Evaluated, then built by the graph only when it changed.
+    #[arg(long, env = "HOREI_FLAKE", default_value = "path:.")]
+    flake: String,
+    /// Deploy without building the flake's checks first.
+    #[arg(long)]
+    skip_checks: bool,
+    /// Push this docker archive instead of building the flake's image.
     #[arg(long, env = "HOREI_IMAGE", conflicts_with = "image_ref")]
     image: Option<PathBuf>,
     /// Run an existing public image instead of pushing one (testing).
@@ -71,13 +83,9 @@ struct Cli {
     /// Keep the state in a local file instead of a bucket (testing).
     #[arg(long, env = "HOREI_STATE_FILE", conflicts_with = "state_bucket")]
     state_file: Option<PathBuf>,
-    /// Where to write the sanitized state after a run.
-    #[arg(
-        long,
-        env = "HOREI_SANITIZED",
-        default_value = "deploy/state.sanitized.json"
-    )]
-    sanitized: PathBuf,
+    /// Also write the sanitized state to this file after a run.
+    #[arg(long, env = "HOREI_SANITIZED")]
+    sanitized: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -92,8 +100,15 @@ enum Cmd {
     Diff {
         /// Diff against a (sanitized) state file instead of the store; a
         /// missing file means an empty state.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "against_sanitized")]
         against: Option<PathBuf>,
+        /// Diff against the sanitized state in the bucket instead of the
+        /// real state.
+        #[arg(long)]
+        against_sanitized: bool,
+        /// Post the diff to the pull request (GitHub Actions only).
+        #[arg(long)]
+        comment: bool,
     },
     /// Re-read every resource and record drift in the state.
     Refresh,
@@ -144,6 +159,8 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let tokens = auth::Tokens::from_env().map(Arc::new);
     let project = cli.project.clone();
+    // Only these build the graph from the flake; the rest work on the state.
+    let needs_image = matches!(cli.cmd, Cmd::Apply | Cmd::Diff { .. });
     let image = match (&cli.image, &cli.image_ref) {
         (Some(p), _) => ImageSource::Archive(
             p.canonicalize()
@@ -152,15 +169,21 @@ async fn main() -> Result<()> {
                 .to_string(),
         ),
         (None, Some(r)) => ImageSource::Reference(r.clone()),
-        (None, None) => {
-            if !matches!(
-                cli.cmd,
-                Cmd::Destroy | Cmd::Unlock | Cmd::Sanitize | Cmd::Url | Cmd::Refresh
-            ) {
-                bail!("no image: pass --image <docker archive> (nix build .#image) or --image-ref <existing image>");
-            }
-            ImageSource::Reference(String::new())
-        }
+        (None, None) if needs_image => ImageSource::Build(
+            nix::eval(&cli.flake, "image")
+                .await
+                .context("evaluating the image")?,
+        ),
+        (None, None) => ImageSource::Reference(String::new()),
+    };
+    let checks = if needs_image && !cli.skip_checks && cli.image_ref.is_none() {
+        Some(
+            nix::eval(&cli.flake, "deploy-checks")
+                .await
+                .context("evaluating the checks")?,
+        )
+    } else {
+        None
     };
     let cfg = Config {
         project: project.clone(),
@@ -173,6 +196,7 @@ async fn main() -> Result<()> {
             zone: cli.dns_zone.clone().unwrap_or_default(),
             zone_project: cli.dns_project.clone().unwrap_or_default(),
         }),
+        checks,
     };
 
     let store = match &cli.state_file {
@@ -212,17 +236,38 @@ async fn main() -> Result<()> {
             tokens: tokens.clone(),
         })
         .map_err(|e| anyhow!("{e}"))?;
+    registry
+        .register(nix::NixBuildRegistration {})
+        .map_err(|e| anyhow!("{e}"))?;
     let options = Options::default();
 
     let graph = graph::graph(&cfg);
 
     if let Cmd::Diff {
-        against: Some(path),
+        against,
+        against_sanitized,
+        comment,
     } = &cli.cmd
     {
-        let state = load_state_file(path)?;
-        let report = adastra::diff_with(&graph, &state, &registry, &options).await?;
+        let state = match (against, &store) {
+            (Some(path), _) => load_state_file(path)?,
+            (None, Store::Gcs(bucket, key, _)) if *against_sanitized => {
+                bucket.store(&gcs::sanitized_key(key))?.load().await?.0
+            }
+            (None, _) if *against_sanitized => bail!("--against-sanitized needs a bucket store"),
+            (None, _) => store.load_state().await?,
+        };
+        let report = adastra::diff_with(&graph, &state, &registry, &options)
+            .await?
+            .to_string();
         println!("{report}");
+        let body = github::body(&report);
+        github::summarize(&body)?;
+        if *comment {
+            github::comment(&body)
+                .await
+                .context("commenting on the pull request")?;
+        }
         return Ok(());
     }
 
@@ -232,7 +277,7 @@ async fn main() -> Result<()> {
         Cmd::Diff { .. } => Command::Diff,
         Cmd::Refresh => Command::Refresh,
         Cmd::Unlock => Command::Unlock,
-        Cmd::Sanitize => return sanitize(&store, &registry, &cli.sanitized).await,
+        Cmd::Sanitize => return sanitize(&store, &registry, cli.sanitized.as_deref()).await,
         Cmd::Url => unreachable!(),
     };
     let result = match &store {
@@ -243,7 +288,7 @@ async fn main() -> Result<()> {
     // must reflect; write it before reporting the error.
     let sanitized = match command {
         Command::Apply | Command::Destroy | Command::Refresh => {
-            sanitize(&store, &registry, &cli.sanitized).await
+            sanitize(&store, &registry, cli.sanitized.as_deref()).await
         }
         _ => Ok(()),
     };
@@ -261,30 +306,27 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Sanitize the stored state and write it locally and, for bucket stores,
-/// next to the state in the bucket (`<key>.sanitized.json`).
-async fn sanitize(store: &Store, registry: &Registry, local: &Path) -> Result<()> {
+/// Sanitize the stored state and write it next to the state in the bucket
+/// (`<key>.sanitized.json`, for bucket stores) and to `local` if given.
+async fn sanitize(store: &Store, registry: &Registry, local: Option<&Path>) -> Result<()> {
     let state = store.load_state().await?;
     let clean = adastra::sanitize::sanitize(&state, registry).map_err(|e| anyhow!("{e}"))?;
-    let bytes = encode_state(&clean);
-    if let Some(dir) = local.parent() {
-        if !dir.as_os_str().is_empty() {
-            std::fs::create_dir_all(dir)?;
+    if let Some(local) = local {
+        if let Some(dir) = local.parent() {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir)?;
+            }
         }
+        std::fs::write(local, encode_state(&clean))
+            .with_context(|| format!("writing {}", local.display()))?;
+        eprintln!("sanitized state: {}", local.display());
     }
-    std::fs::write(local, &bytes).with_context(|| format!("writing {}", local.display()))?;
     if let Store::Gcs(bucket, key, _) = store {
         let key = gcs::sanitized_key(key);
         let copy = bucket.store(&key)?;
         let (_, revision) = copy.load().await?;
         copy.save(&clean, &revision).await?;
-        eprintln!(
-            "sanitized state: {} and {}",
-            local.display(),
-            bucket.describe(&key)
-        );
-    } else {
-        eprintln!("sanitized state: {}", local.display());
+        eprintln!("sanitized state: {}", bucket.describe(&key));
     }
     Ok(())
 }

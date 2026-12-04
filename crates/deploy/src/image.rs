@@ -1,8 +1,10 @@
 //! A container image pushed to a registry, as an adastra resource.
 //!
-//! The input is a docker archive built by nix (`nix build .#image`), whose
-//! store path changes whenever the image content does, so a new build
-//! replaces the pushed image and the Cloud Run service picks up the digest.
+//! The input is a docker archive built by nix (`.#image`), whose store path
+//! changes whenever the image content does, so a new build replaces the
+//! pushed image and the Cloud Run service picks up the digest. Given the
+//! archive's derivation, creating the resource builds it first, so the image
+//! is built only when it changed and only where it is pushed.
 //! Pushing and inspecting go through `skopeo`, which must be on PATH.
 //! Deleting forgets the image without removing it (see `delete`).
 
@@ -26,6 +28,8 @@ resource! {
     inputs {
         /// Docker archive (tar, optionally gzipped) to push.
         #[replace] archive: String,
+        /// Derivation that builds `archive`; empty when it already exists.
+        #[serde(default)] #[replace] drv: String,
         /// Repository to push into, without a tag: `REGION-docker.pkg.dev/PROJECT/REPO/NAME`.
         #[replace] repository: String,
         /// Plain HTTP registry without certificates (tests only).
@@ -44,6 +48,9 @@ resource! {
         let tag = tag_for(&inputs.archive);
         let tagged = format!("{}:{tag}", inputs.repository);
         let reference = ctx.unless_dry(async {
+            if !inputs.drv.is_empty() {
+                crate::nix::realise(&inputs.drv).await?;
+            }
             let mut args = vec!["copy".to_string(), "--insecure-policy".into()];
             args.extend(self.auth_flags("--dest-", inputs.insecure).await?);
             args.push(format!("docker-archive:{}", inputs.archive));

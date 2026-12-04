@@ -32,7 +32,6 @@ crates/
   server/             `horei-server`: MCP over stdio or HTTP (htwrap), static host for the site
   deploy/             `horei-deploy`: the Cloud Run deployment as an adastra graph (Google provider via exterra)
 laws/                 (generated symlink) the hourei input: crates/api, crates/eval, snapshots, lean
-deploy/               state.sanitized.json (committed by CI after each production apply); providers/ is generated
 site/                 presentation layer: style.js (components + CSS-in-JS), style_test.js + index_test.html
                       (mock pages), ai.js (SDK loop), style_export.d.ts (generated contract); data/, pkg/ generated
 nix/providers.nix     the Terraform provider pinned by version and checksum
@@ -79,8 +78,10 @@ flake.nix             crane builds (native, wasm, deploy staged separately), che
 4. **Deployment** (`crates/deploy`). The explorer and the MCP endpoint are one
     Cloud Run service running `horei-server` from the image `nix build path:.#image`
     produces (`horei-server --static site` plus `/mcp`). The infrastructure is
-    an [adastra](https://github.com/andrewbaxter/adastra) graph: the Cloud Run,
-    Artifact Registry and IAM APIs, a Docker repository, the pushed image, a
+    an [adastra](https://github.com/andrewbaxter/adastra) graph, and CI runs
+    nothing else: the flake's checks, built before the image is pushed (so a
+    failing test stops the deploy), the Cloud Run,
+    Artifact Registry and IAM APIs, a Docker repository, the built and pushed image, a
     runtime service account with no roles (`<name>-run`), and the service
     (public through `invoker_iam_disabled`, which needs no `allUsers`
     binding and so survives domain-restricted sharing). Google resources come from the
@@ -88,7 +89,12 @@ flake.nix             crane builds (native, wasm, deploy staged separately), che
     by version and checksum and the deploy crate's `build.rs` reads its schema
     to generate typed node builders, so the provider is fetched once and cached
     like any other store path (in CI the whole nix store is cached between
-    runs). The pushed image is a custom resource: the archive's store hash is
+    runs). Builds are resources too (`nix.rs`): `horei-deploy` evaluates the
+    flake's `image` and `deploy-checks` (all of `checks`) without building,
+    and each derivation is an input of the node that builds it, so the graph
+    sees a change exactly when nix would build something new, a test-only
+    change rebuilds the checks and deploys nothing, and `diff` builds
+    nothing. The pushed image is a custom resource: the archive's store hash is
     the tag, `skopeo` pushes it and reads back the digest, and the service runs
     the digest, so a rebuilt image replaces the pushed image and updates the
     service in one apply. Replaced images stay in the registry (earlier
@@ -99,10 +105,11 @@ flake.nix             crane builds (native, wasm, deploy staged separately), che
     (generation-conditional writes and a lock object).
     After `apply`, `destroy` and `refresh` the program writes a *sanitized*
     state, every sensitive value replaced by a salted hash, next to the state
-    in the bucket and to `deploy/state.sanitized.json`; CI commits that file,
-    and pull requests run `diff --against deploy/state.sanitized.json` and post
-    the result as a comment (and in the job summary), with no access to the
-    real state. There are no keys: CI authenticates with GitHub's OIDC token
+    in the bucket (`--sanitized FILE` also writes it locally); pull requests
+    run `diff --against-sanitized --comment`, which posts the result as a
+    comment (and in the job summary) without reading the real state. A pull
+    request's diff does not build, so it does not run the tests either; they
+    run (and gate) the deploy on `main`. There are no keys: CI authenticates with GitHub's OIDC token
     through workload identity federation (`google-github-actions/auth`) as
     `hourei-ci@hourei-513313`, which is Owner of the production project and an
     object user on `gs://global-513313-adastra-states/hourei/`, where the
@@ -149,23 +156,24 @@ cargo run -p horei-server -- --data site/data serve --static site   # same, plus
 cargo run -p horei-server -- --data site/data mcp-stdio             # for local MCP clients
 ```
 
-Deploying (the dev shell sets `HOREI_PROVIDERS`; outside it, `nix build path:.#providers`
-and point `HOREI_PROVIDERS` at the result, or symlink it to `deploy/providers`):
+Deploying, from the repository root (it evaluates `path:.`; `--flake` for
+another) — what CI runs:
 
 ```sh
 # No keys: the state store uses gcloud application default credentials (or
 # GOOGLE_APPLICATION_CREDENTIALS); the provider and the image push use a token.
 export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token)
 export HOREI_GCP_PROJECT=P HOREI_STATE_BUCKET=B HOREI_STATE_KEY=prefix/state   # bucket must exist
-nix build path:.#image path:.#horei-deploy -o out               # out = the image archive, out-1/bin/horei-deploy
-out-1/bin/horei-deploy --image "$(readlink -f out)" diff
-out-1/bin/horei-deploy --image "$(readlink -f out)" apply
-out-1/bin/horei-deploy url
-out-1/bin/horei-deploy --image "$(readlink -f out)" diff --against deploy/state.sanitized.json  # what CI does on PRs
-out-1/bin/horei-deploy destroy
+nix run path:.#horei-deploy -- diff                      # evaluates only
+nix run path:.#horei-deploy -- apply                     # builds checks and image if changed, pushes, deploys
+nix run path:.#horei-deploy -- url
+nix run path:.#horei-deploy -- diff --against-sanitized  # what CI does on PRs (plus --comment)
+nix run path:.#horei-deploy -- destroy
 ```
 
-Testing without a registry or a bucket: `--image-ref us-docker.pkg.dev/cloudrun/container/hello`
+`--skip-checks` deploys without building the checks; `--image ARCHIVE` pushes
+an existing archive instead of building the flake's image. Testing without a
+registry or a bucket: `--image-ref us-docker.pkg.dev/cloudrun/container/hello`
 runs a public image instead of pushing one, and `--state-file state.json` keeps
 the state locally. `cargo test -p horei-deploy` covers the graph with mock
 resources and the sanitized round trip; with `fake-gcs-server`, `registry`
@@ -175,10 +183,10 @@ pushes the real image into a throwaway local registry.
 
 Or all at once: `nix build path:.#site` produces the deployable directory, and
 `nix flake check path:.` runs the explorer and server tests, the deployment tests,
-clippy and fmt (the Lean build and the differential tests run in hourei). CI uploads the site (with coverage metrics in
-`data/index.json`) as a build artifact, comments the deployment diff on pull
-requests, and on `main` applies to production and commits the sanitized state;
-metrics are never committed.
+clippy and fmt (the Lean build and the differential tests run in hourei). CI only
+runs `horei-deploy`: the deployment diff as a comment on pull requests, and on
+`main` the apply, which builds the checks and the image. Coverage metrics live in
+the site (`data/index.json`, served at `/data/index.json`) and are never committed.
 
 ## License
 

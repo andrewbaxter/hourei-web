@@ -23,6 +23,7 @@ fn cfg(archive: &str) -> Config {
         image: ImageSource::Archive(archive.into()),
         max_instances: 3,
         domain: None,
+        checks: None,
     }
 }
 
@@ -261,6 +262,103 @@ async fn sanitized_state_diffs_clean_and_shows_image_replacement() {
     );
 }
 
+fn drv(name: &str, hash: char) -> crate::nix::Derivation {
+    let h: String = std::iter::repeat_n(hash, 32).collect();
+    crate::nix::Derivation {
+        drv: format!("/nix/store/{h}-{name}.drv"),
+        out: format!("/nix/store/{h}-{name}"),
+    }
+}
+
+fn built(image: char, checks: char) -> Config {
+    Config {
+        image: ImageSource::Build(drv("horei-image.tar.gz", image)),
+        checks: Some(drv("horei-checks", checks)),
+        ..cfg("")
+    }
+}
+
+/// The checks build before the image is pushed, and each rebuilds only when
+/// its own derivation changes: a test-only change deploys nothing.
+#[tokio::test]
+async fn checks_build_before_the_push_and_only_when_changed() {
+    let graph = graph::graph(&built('a', 'c'));
+    let (registry, log) = mock_registry(&graph);
+    let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &quiet())
+        .await
+        .into_parts();
+    result.unwrap();
+    let log = log.lock().unwrap().clone();
+    let at = |id: adastra::NodeId| {
+        let line = format!("create {id}");
+        log.iter().position(|l| *l == line).expect(&line)
+    };
+    assert!(at(graph::id::checks()) < at(graph::id::image()), "{log:?}");
+
+    let tests_only =
+        adastra::diff_with(&graph::graph(&built('a', 'd')), &state, &registry, &quiet())
+            .await
+            .unwrap()
+            .to_string();
+    assert!(
+        tests_only.contains(&graph::id::checks().to_string()),
+        "{tests_only}"
+    );
+    assert!(
+        !tests_only.contains(&graph::id::image().to_string()),
+        "{tests_only}"
+    );
+    assert!(
+        !tests_only.contains(&graph::id::service().to_string()),
+        "{tests_only}"
+    );
+
+    let new_image =
+        adastra::diff_with(&graph::graph(&built('b', 'c')), &state, &registry, &quiet())
+            .await
+            .unwrap()
+            .to_string();
+    assert!(
+        !new_image.contains(&graph::id::checks().to_string()),
+        "{new_image}"
+    );
+    assert!(
+        new_image.contains(&graph::id::image().to_string()),
+        "{new_image}"
+    );
+    assert!(
+        new_image.contains(&graph::id::service().to_string()),
+        "{new_image}"
+    );
+}
+
+/// The real resource in a dry run (`diff`) builds nothing but still knows
+/// the output path, so the image tag shows in the diff.
+#[tokio::test]
+async fn nix_build_is_not_run_by_a_dry_run() {
+    let mut graph = Graph::new();
+    crate::nix::BuildNixBuild {
+        id: graph::id::checks(),
+        descriptor: "checks".into(),
+        drv: "/nix/store/does-not-exist.drv".into(),
+        out: "/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-out".into(),
+    }
+    .build()
+    .add(&mut graph);
+    let mut registry = Registry::new();
+    registry
+        .register(crate::nix::NixBuildRegistration {})
+        .unwrap();
+    let report = adastra::diff_with(&graph, &State::new(), &registry, &quiet())
+        .await
+        .unwrap()
+        .to_string();
+    assert!(
+        report.contains(&graph::id::checks().to_string()),
+        "{report}"
+    );
+}
+
 #[test]
 fn image_tags_follow_the_nix_hash() {
     assert_eq!(
@@ -433,6 +531,7 @@ async fn pushed_image_round_trips_through_a_local_registry() {
         id: graph::id::image(),
         descriptor: "test image".into(),
         archive: archive.as_str().into(),
+        drv: "".into(),
         repository: format!("127.0.0.1:{port}/horei/server").as_str().into(),
         insecure: true.into(),
     }

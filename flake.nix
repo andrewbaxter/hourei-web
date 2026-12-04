@@ -44,7 +44,9 @@
         # manifest's member list cut down to match. Each build target (native
         # server/CLI, browser wasm) compiles exactly the crates it ships.
         # The full Cargo.lock is kept; cargo re-resolves the subset offline
-        # from the vendored dependencies. `laws/` is the hourei input's
+        # from the vendored dependencies. Each crate is its own store path, so
+        # a change to one rebuilds only what ships it (a deploy-only change
+        # leaves the image alone). `laws/` is the hourei input's
         # workspace (manifest and crates), where the path dependencies point.
         stageCrates = name: crates: pkgs.runCommand "horei-src-${name}" { } ''
           mkdir -p $out/crates $out/laws
@@ -53,7 +55,7 @@
           cp ${./Cargo.lock} $out/Cargo.lock
           sed 's|^members = .*|members = [ ${lib.concatMapStringsSep ", " (c: "\\\"crates/${c}\\\"") crates} ]|' \
             ${./Cargo.toml} > $out/Cargo.toml
-          ${lib.concatMapStrings (c: "cp -r ${./crates}/${c} $out/crates/${c}\n") crates}
+          ${lib.concatMapStrings (c: "cp -r ${./crates + "/${c}"} $out/crates/${c}\n") crates}
         '';
 
         allCrates = [ "cli" "server" "explorer" "deploy" ];
@@ -188,15 +190,6 @@
             ExposedPorts = { "8080/tcp" = { }; };
           };
         };
-      in {
-        packages = {
-          default = horei;
-          inherit horei site providers image;
-          horei-wasm = horeiWasm;
-          horei-deploy = horeiDeploy;
-          inherit corpus;
-        };
-
         checks = {
           # The CLI and server tests (the interpreter against the corpus runs
           # in hourei; here it checks the pinned corpus still loads and runs).
@@ -228,6 +221,20 @@
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           });
         };
+      in {
+        packages = {
+          default = horei;
+          inherit horei site providers image;
+          horei-wasm = horeiWasm;
+          horei-deploy = horeiDeploy;
+          inherit corpus;
+          # Every check, as one thing to build: horei-deploy builds it before
+          # pushing the image, so a failing check stops the deployment.
+          deploy-checks = pkgs.linkFarm "horei-checks"
+            (lib.mapAttrsToList (name: path: { inherit name path; }) checks);
+        };
+
+        inherit checks;
 
         devShells.default = pkgs.mkShell {
           packages = [

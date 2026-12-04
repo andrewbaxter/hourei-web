@@ -10,6 +10,7 @@
 
 use crate::google::*;
 use crate::image::BuildPushedImage;
+use crate::nix::{BuildNixBuild, Derivation};
 use adastra::{EventRef, Field, Graph, NodeId, Refs};
 
 /// Image versions the registry keeps; older ones are pruned a day after upload.
@@ -29,6 +30,9 @@ pub struct Config {
     pub max_instances: u32,
     /// Serve the service on a custom domain too.
     pub domain: Option<Domain>,
+    /// Built (the flake's checks) before the image is pushed, so nothing
+    /// is deployed from a tree whose tests fail.
+    pub checks: Option<Derivation>,
 }
 
 /// A custom domain served by a Cloud Run domain mapping. The domain is the
@@ -61,7 +65,10 @@ pub const FRONTEND_AAAA: &[&str] = &[
 
 #[derive(Clone, Debug)]
 pub enum ImageSource {
-    /// A docker archive to push into the project's Artifact Registry.
+    /// A docker archive to build and push into the project's Artifact
+    /// Registry (from evaluating the flake's `image`).
+    Build(Derivation),
+    /// A docker archive that already exists, to push.
     Archive(String),
     /// An image reference that already exists somewhere Cloud Run can pull
     /// from (testing without a registry).
@@ -88,6 +95,9 @@ pub mod id {
     }
     pub fn run_account() -> NodeId {
         NodeId::new("9c4e2b7a-1d3f-4e8a-b6c5-7f0a2d9e1b34")
+    }
+    pub fn checks() -> NodeId {
+        NodeId::new("e8d1c3a5-6f2b-4b9e-8a47-0c5d3e9f1a26")
     }
 }
 
@@ -136,8 +146,23 @@ pub fn graph(cfg: &Config) -> Graph {
 
     let image: Field<String> = match &cfg.image {
         ImageSource::Reference(r) => r.as_str().into(),
-        ImageSource::Archive(archive) => {
+        ImageSource::Build(_) | ImageSource::Archive(_) => {
+            let (archive, drv) = match &cfg.image {
+                ImageSource::Build(d) => (d.out.as_str(), d.drv.as_str()),
+                ImageSource::Archive(a) => (a.as_str(), ""),
+                ImageSource::Reference(_) => unreachable!(),
+            };
             let registry_api = api("artifactregistry.googleapis.com");
+            let checks = cfg.checks.as_ref().map(|c| {
+                BuildNixBuild {
+                    id: id::checks(),
+                    descriptor: "checks".into(),
+                    drv: c.drv.as_str().into(),
+                    out: c.out.as_str().into(),
+                }
+                .build()
+                .add(&mut graph)
+            });
             let repository = BuildGoogleArtifactRegistryRepository {
                 id: id::repository(),
                 descriptor: "container repository".into(),
@@ -180,10 +205,11 @@ pub fn graph(cfg: &Config) -> Graph {
             // say explicitly that the repository outlives its images.
             .delete_after(EventRef::Delete(id::image()))
             .add(&mut graph);
-            let pushed = BuildPushedImage {
+            let mut pushed = BuildPushedImage {
                 id: id::image(),
                 descriptor: "server image".into(),
-                archive: archive.as_str().into(),
+                archive: archive.into(),
+                drv: drv.into(),
                 repository: format!(
                     "{}/{}/{}/server",
                     registry_host(&cfg.region),
@@ -195,9 +221,11 @@ pub fn graph(cfg: &Config) -> Graph {
                 insecure: false.into(),
             }
             .build()
-            .after(EventRef::Node(repository.base().node.clone()))
-            .add(&mut graph);
-            pushed.reference()
+            .after(EventRef::Node(repository.base().node.clone()));
+            if let Some(c) = &checks {
+                pushed = pushed.after(EventRef::Node(c.base().node.clone()));
+            }
+            pushed.add(&mut graph).reference()
         }
     };
 
