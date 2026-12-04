@@ -53,6 +53,15 @@ pub mod id {
     pub fn service() -> NodeId {
         NodeId::new("2d6a7b9e-2c0e-4a1f-8c8d-9b0e2f5a3c44")
     }
+    pub fn run_account() -> NodeId {
+        NodeId::new("9c4e2b7a-1d3f-4e8a-b6c5-7f0a2d9e1b34")
+    }
+}
+
+/// The runtime account's email; the service names it as a string, so the
+/// graph orders the service after the account explicitly.
+pub fn run_account_email(cfg: &Config) -> String {
+    format!("{}-run@{}.iam.gserviceaccount.com", cfg.name, cfg.project)
 }
 
 /// The Artifact Registry Docker repository host for a region.
@@ -83,6 +92,7 @@ pub fn graph(cfg: &Config) -> Graph {
         .add(&mut graph)
     };
     let run_api = api("run.googleapis.com");
+    let iam_api = api("iam.googleapis.com");
 
     let image: Field<String> = match &cfg.image {
         ImageSource::Reference(r) => r.as_str().into(),
@@ -151,6 +161,20 @@ pub fn graph(cfg: &Config) -> Graph {
         }
     };
 
+    // The service's own identity, holding no roles, so the public service
+    // can reach nothing else in the project.
+    let run_account = BuildGoogleServiceAccount {
+        id: id::run_account(),
+        descriptor: "service runtime account".into(),
+        provider: provider.clone(),
+        account_id: format!("{}-run", cfg.name).as_str().into(),
+    }
+    .build()
+    .set_project(cfg.project.as_str())
+    .set_display_name("Runs the Cloud Run service")
+    .after(EventRef::Node(iam_api.base().node.clone()))
+    .add(&mut graph);
+
     BuildGoogleCloudRunV2Service {
         id: id::service(),
         descriptor: "Cloud Run service".into(),
@@ -159,6 +183,7 @@ pub fn graph(cfg: &Config) -> Graph {
         name: cfg.name.as_str().into(),
         template: Field::list([BuildGoogleCloudRunV2ServiceInputsTemplate {}
             .build()
+            .set_service_account(run_account_email(cfg).as_str())
             .set_scaling(Field::list([
                 BuildGoogleCloudRunV2ServiceInputsTemplateScaling {}
                     .build()
@@ -181,6 +206,7 @@ pub fn graph(cfg: &Config) -> Graph {
     .set_invoker_iam_disabled(true)
     .set_deletion_protection(false)
     .after(EventRef::Node(run_api.base().node.clone()))
+    .after(EventRef::Node(run_account.base().node.clone()))
     .add(&mut graph);
 
     graph

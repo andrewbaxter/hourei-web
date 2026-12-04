@@ -33,7 +33,7 @@ use std::sync::Arc;
 struct Cli {
     /// GCP project to deploy into.
     #[arg(long, env = "HOREI_GCP_PROJECT")]
-    project: Option<String>,
+    project: String,
     /// Cloud Run region.
     #[arg(long, env = "HOREI_GCP_REGION", default_value = "asia-northeast1")]
     region: String,
@@ -52,11 +52,12 @@ struct Cli {
     /// Directory holding the Terraform provider binaries (`google`).
     #[arg(long, env = "HOREI_PROVIDERS", default_value = env!("HOREI_PROVIDERS_BUILD"))]
     providers: PathBuf,
-    /// GCS bucket holding the state; default `<project>-tfstate`.
+    /// GCS bucket holding the state; default `<project>-tfstate`. It must
+    /// exist (production shares one bucket across projects).
     #[arg(long, env = "HOREI_STATE_BUCKET")]
     state_bucket: Option<String>,
-    /// Object name of the state within the bucket.
-    #[arg(long, env = "HOREI_STATE_KEY", default_value = "horei/state.json")]
+    /// Object name of the state within the bucket (`.json` is added).
+    #[arg(long, env = "HOREI_STATE_KEY", default_value = "horei/state")]
     state_key: String,
     /// Keep the state in a local file instead of a bucket (testing).
     #[arg(long, env = "HOREI_STATE_FILE", conflicts_with = "state_bucket")]
@@ -91,22 +92,22 @@ enum Cmd {
     Unlock,
     /// Write the sanitized state from the store without running anything.
     Sanitize,
-    /// Create the state bucket if it does not exist.
-    Bootstrap,
     /// Print the service URL from the state.
     Url,
 }
 
+// Only ever one of these, so the size difference does not matter.
+#[allow(clippy::large_enum_variant)]
 enum Store {
     File(FileStore),
-    Gcs(gcs::GcsStore),
+    Gcs(gcs::Bucket, String, adastra::gcs::GcsStore),
 }
 
 impl Store {
     async fn load_state(&self) -> Result<State> {
         Ok(match self {
             Store::File(s) => s.load().await?.0,
-            Store::Gcs(s) => s.load().await?.0,
+            Store::Gcs(_, _, s) => s.load().await?.0,
         })
     }
 }
@@ -132,12 +133,8 @@ fn encode_state(state: &State) -> Vec<u8> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let tokens = auth::Tokens::from_env()?.map(Arc::new);
-    let project = cli
-        .project
-        .clone()
-        .or_else(|| tokens.as_ref().and_then(|t| t.project().map(str::to_string)))
-        .ok_or_else(|| anyhow!("no project: pass --project or set HOREI_GCP_PROJECT (or use a service account key, whose project is the default)"))?;
+    let tokens = auth::Tokens::from_env().map(Arc::new);
+    let project = cli.project.clone();
     let image = match (&cli.image, &cli.image_ref) {
         (Some(p), _) => ImageSource::Archive(
             p.canonicalize()
@@ -149,12 +146,7 @@ async fn main() -> Result<()> {
         (None, None) => {
             if !matches!(
                 cli.cmd,
-                Cmd::Destroy
-                    | Cmd::Unlock
-                    | Cmd::Sanitize
-                    | Cmd::Bootstrap
-                    | Cmd::Url
-                    | Cmd::Refresh
+                Cmd::Destroy | Cmd::Unlock | Cmd::Sanitize | Cmd::Url | Cmd::Refresh
             ) {
                 bail!("no image: pass --image <docker archive> (nix build .#image) or --image-ref <existing image>");
             }
@@ -176,28 +168,12 @@ async fn main() -> Result<()> {
                 .state_bucket
                 .clone()
                 .unwrap_or_else(|| format!("{project}-tfstate"));
-            Store::Gcs(gcs::GcsStore::new(&bucket, &cli.state_key, tokens.clone()))
+            let b = gcs::Bucket::new(&bucket, auth::store_auth()?);
+            let store = b.store(&cli.state_key)?;
+            Store::Gcs(b, cli.state_key.clone(), store)
         }
     };
 
-    if let Cmd::Bootstrap = cli.cmd {
-        return match &store {
-            Store::Gcs(s) => {
-                let created = s.ensure_bucket(&project, &cli.region).await?;
-                println!(
-                    "{}: {}",
-                    s.describe(),
-                    if created {
-                        "bucket created"
-                    } else {
-                        "bucket exists"
-                    }
-                );
-                Ok(())
-            }
-            Store::File(_) => Ok(()),
-        };
-    }
     if let Cmd::Url = cli.cmd {
         let state = store.load_state().await?;
         match state.current(&graph::id::service()) {
@@ -222,8 +198,9 @@ async fn main() -> Result<()> {
             tokens: tokens.clone(),
         })
         .map_err(|e| anyhow!("{e}"))?;
-    let graph = graph::graph(&cfg);
     let options = Options::default();
+
+    let graph = graph::graph(&cfg);
 
     if let Cmd::Diff {
         against: Some(path),
@@ -242,11 +219,11 @@ async fn main() -> Result<()> {
         Cmd::Refresh => Command::Refresh,
         Cmd::Unlock => Command::Unlock,
         Cmd::Sanitize => return sanitize(&store, &registry, &cli.sanitized).await,
-        Cmd::Bootstrap | Cmd::Url => unreachable!(),
+        Cmd::Url => unreachable!(),
     };
     let result = match &store {
         Store::File(s) => run(command, &graph, &registry, s, &options).await,
-        Store::Gcs(s) => run(command, &graph, &registry, s, &options).await,
+        Store::Gcs(_, _, s) => run(command, &graph, &registry, s, &options).await,
     };
     // Whatever happened, the state that was saved is what the sanitized copy
     // must reflect; write it before reporting the error.
@@ -271,7 +248,7 @@ async fn main() -> Result<()> {
 }
 
 /// Sanitize the stored state and write it locally and, for bucket stores,
-/// next to the state in the bucket.
+/// next to the state in the bucket (`<key>.sanitized.json`).
 async fn sanitize(store: &Store, registry: &Registry, local: &Path) -> Result<()> {
     let state = store.load_state().await?;
     let clean = adastra::sanitize::sanitize(&state, registry).map_err(|e| anyhow!("{e}"))?;
@@ -282,12 +259,15 @@ async fn sanitize(store: &Store, registry: &Registry, local: &Path) -> Result<()
         }
     }
     std::fs::write(local, &bytes).with_context(|| format!("writing {}", local.display()))?;
-    if let Store::Gcs(s) = store {
-        s.put(&s.sanitized_key(), bytes).await?;
+    if let Store::Gcs(bucket, key, _) = store {
+        let key = gcs::sanitized_key(key);
+        let copy = bucket.store(&key)?;
+        let (_, revision) = copy.load().await?;
+        copy.save(&clean, &revision).await?;
         eprintln!(
-            "sanitized state: {} and gs://…/{}",
+            "sanitized state: {} and {}",
             local.display(),
-            s.sanitized_key()
+            bucket.describe(&key)
         );
     } else {
         eprintln!("sanitized state: {}", local.display());

@@ -21,6 +21,7 @@ fn main() {
             "google_project_service",
             "google_artifact_registry_repository",
             "google_cloud_run_v2_service",
+            "google_service_account",
         ],
     )
     .unwrap_or_else(|e| panic!("generating Google provider bindings: {e}"));

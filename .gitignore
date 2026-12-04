@@ -15,3 +15,5 @@ agents/work/
 /deploy/providers/
 /deploy/state.json*
 errored-state-*.json
+# Written by google-github-actions/auth into the workspace.
+gha-creds-*.json

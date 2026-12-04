@@ -854,7 +854,7 @@ async fn route() {
         body,
         footer: t("footer"),
         footer_link_text: "GitHub".into(),
-        footer_link_href: "https://github.com/rendaw/finapi".into(),
+        footer_link_href: "https://github.com/andrewbaxter/hourei".into(),
     })
     .root;
     let doc_body = js::document().body().expect("body");

@@ -125,9 +125,10 @@ flake.nix             Lean toolchain, crane builds (native, wasm, deploy staged 
 10. **Deployment** (`crates/deploy`). The explorer and the MCP endpoint are one
     Cloud Run service running `horei-server` from the image `nix build .#image`
     produces (`horei-server --static site` plus `/mcp`). The infrastructure is
-    an [adastra](https://github.com/andrewbaxter/adastra) graph: the Cloud Run
-    and Artifact Registry APIs, a Docker repository, the pushed image, and the
-    service (public through `invoker_iam_disabled`, which needs no `allUsers`
+    an [adastra](https://github.com/andrewbaxter/adastra) graph: the Cloud Run,
+    Artifact Registry and IAM APIs, a Docker repository, the pushed image, a
+    runtime service account with no roles (`<name>-run`), and the service
+    (public through `invoker_iam_disabled`, which needs no `allUsers`
     binding and so survives domain-restricted sharing). Google resources come from the
     Terraform provider through exterra; `nix/providers.nix` pins the provider
     by version and checksum and the deploy crate's `build.rs` reads its schema
@@ -140,23 +141,27 @@ flake.nix             Lean toolchain, crane builds (native, wasm, deploy staged 
     revisions still name them, for rollback; Artifact Registry also refuses to
     delete tagged manifests); the repository's cleanup policy keeps the newest
     ten and prunes older ones a day after upload, and destroying the repository
-    removes the rest, so the deploy key needs no image-delete permission. State is kept in a GCS bucket by object generation
-    (conditional writes, a lock object created with `ifGenerationMatch=0`).
+    removes the rest. State is kept in a GCS bucket through adastra's GCS store
+    (generation-conditional writes and a lock object).
     After `apply`, `destroy` and `refresh` the program writes a *sanitized*
     state, every sensitive value replaced by a salted hash, next to the state
     in the bucket and to `deploy/state.sanitized.json`; CI commits that file,
     and pull requests run `diff --against deploy/state.sanitized.json` and post
     the result as a comment (and in the job summary), with no access to the
-    real state. The CI secrets are `GCP_DEPLOY_CREDENTIALS` (a service-account
-    key with Cloud Run admin, Artifact Registry admin, Service Usage admin,
-    Storage object admin on the state bucket, and `iam.serviceAccounts.actAs`
-    on the Compute default service account the service runs as)
-    and `GCP_READONLY_CREDENTIALS` (any viewer key; the provider will not plan
-    without credentials), and the variables `GCP_PROJECT`, `GCP_REGION`
-    (default `asia-northeast1`) and `GCP_STATE_BUCKET` (default
-    `<project>-tfstate`, created by `horei-deploy bootstrap`). The organization
-    policy `gcp.restrictServiceUsage` must allow `artifactregistry.googleapis.com`
-    in the target project; Cloud Run pulls from Artifact Registry only.
+    real state. There are no keys: CI authenticates with GitHub's OIDC token
+    through workload identity federation (`google-github-actions/auth`) as
+    `hourei-ci@hourei-513313`, which is Owner of the production project and an
+    object user on `gs://global-513313-adastra-states/hourei/`, where the
+    state lives (`hourei/state.json`, `.lock`, `.sanitized.json`). The pool,
+    provider (accepting only this repository's ID), account and bucket are
+    managed outside this repository; the workflow names them in its `env`, so
+    CI needs no secrets or variables. The auth step yields a credentials file,
+    which the state store (adastra reads `GOOGLE_APPLICATION_CREDENTIALS`,
+    refreshing as needed) and the provider use, and an access token
+    (`GOOGLE_OAUTH_ACCESS_TOKEN`) for pushing the image. Pull requests from
+    forks get no OIDC token and skip the diff. Organization policy must allow
+    the Cloud Run, Artifact Registry and IAM APIs in the project; Cloud Run
+    pulls from Artifact Registry only.
     Costs are kept down without a CDN: the service scales to zero and is
     capped at `--max-instances` (default 3); `nix build .#site` puts every
     asset except `index.html` under `_/<content hash>/` and writes brotli and
@@ -232,14 +237,16 @@ Deploying (the dev shell sets `HOREI_PROVIDERS`; outside it, `nix build .#provid
 and point `HOREI_PROVIDERS` at the result, or symlink it to `deploy/providers`):
 
 ```sh
-export GOOGLE_APPLICATION_CREDENTIALS=key.json        # or GOOGLE_CREDENTIALS, or GOOGLE_OAUTH_ACCESS_TOKEN
+# No keys: the state store uses gcloud application default credentials (or
+# GOOGLE_APPLICATION_CREDENTIALS); the provider and the image push use a token.
+export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token)
+export HOREI_GCP_PROJECT=P HOREI_STATE_BUCKET=B HOREI_STATE_KEY=prefix/state   # bucket must exist
 nix build .#image .#horei-deploy -o out               # out = the image archive, out-1/bin/horei-deploy
-out-1/bin/horei-deploy --project P bootstrap          # create the state bucket once
-out-1/bin/horei-deploy --project P --image "$(readlink -f out)" diff
-out-1/bin/horei-deploy --project P --image "$(readlink -f out)" apply
-out-1/bin/horei-deploy --project P url
-out-1/bin/horei-deploy --project P --image "$(readlink -f out)" diff --against deploy/state.sanitized.json  # what CI does on PRs
-out-1/bin/horei-deploy --project P destroy
+out-1/bin/horei-deploy --image "$(readlink -f out)" diff
+out-1/bin/horei-deploy --image "$(readlink -f out)" apply
+out-1/bin/horei-deploy url
+out-1/bin/horei-deploy --image "$(readlink -f out)" diff --against deploy/state.sanitized.json  # what CI does on PRs
+out-1/bin/horei-deploy destroy
 ```
 
 Testing without a registry or a bucket: `--image-ref us-docker.pkg.dev/cloudrun/container/hello`

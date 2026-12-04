@@ -13,6 +13,14 @@ permissions:
 # the lock files so a stale cache is still a valid starting point.
 env:
   NIX_CONFIG: experimental-features = nix-command flakes
+  # Production. None of these are secrets: CI authenticates through GitHub's
+  # OIDC token (workload identity federation), so no keys are stored anywhere.
+  HOREI_GCP_PROJECT: hourei-513313
+  HOREI_GCP_REGION: asia-northeast1
+  HOREI_STATE_BUCKET: global-513313-adastra-states
+  HOREI_STATE_KEY: hourei/state
+  GCP_WIF_PROVIDER: projects/458669694072/locations/global/workloadIdentityPools/github/providers/github
+  GCP_SERVICE_ACCOUNT: hourei-ci@hourei-513313.iam.gserviceaccount.com
 
 jobs:
   check:
@@ -52,15 +60,16 @@ jobs:
           path: result/
 
   # Pull requests: what `apply` would do, computed against the sanitized state
-  # committed by the last production run. Needs a read-only GCP credential
-  # only because the Terraform provider refuses to plan without one; it never
-  # touches the real state.
+  # committed by the last production run. Authenticates only because the
+  # Terraform provider refuses to plan without credentials; it never touches
+  # the real state. Fork PRs get no OIDC token, so they are skipped.
   deploy-diff:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
@@ -70,12 +79,19 @@ jobs:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
       - run: nix build -L .#providers .#image .#horei-deploy -o out
+      # GitHub's OIDC token, exchanged through workload identity federation
+      # for hourei-ci: a credentials file (GOOGLE_APPLICATION_CREDENTIALS, read
+      # by the state store and the provider) and an access token (image push).
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
       - name: diff
         id: diff
         env:
-          GOOGLE_CREDENTIALS: ${{ secrets.GCP_READONLY_CREDENTIALS }}
-          HOREI_GCP_PROJECT: ${{ vars.GCP_PROJECT }}
-          HOREI_GCP_REGION: ${{ vars.GCP_REGION || 'asia-northeast1' }}
+          GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
           set -o pipefail
           image=$(readlink -f out-1)
@@ -120,6 +136,7 @@ jobs:
     environment: production
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,12 +147,18 @@ jobs:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
       - run: nix build -L .#providers .#image .#horei-deploy -o out
+      # GitHub's OIDC token, exchanged through workload identity federation
+      # for hourei-ci: a credentials file (GOOGLE_APPLICATION_CREDENTIALS, read
+      # by the state store and the provider) and an access token (image push).
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
       - name: apply
         env:
-          GOOGLE_CREDENTIALS: ${{ secrets.GCP_DEPLOY_CREDENTIALS }}
-          HOREI_GCP_PROJECT: ${{ vars.GCP_PROJECT }}
-          HOREI_GCP_REGION: ${{ vars.GCP_REGION || 'asia-northeast1' }}
-          HOREI_STATE_BUCKET: ${{ vars.GCP_STATE_BUCKET }}
+          GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
           set -o pipefail
           out-2/bin/horei-deploy --image "$(readlink -f out-1)" apply 2>&1 | tee apply.txt

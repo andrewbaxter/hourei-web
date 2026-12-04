@@ -141,12 +141,19 @@ async fn apis_repository_image_service_in_order_and_torn_down_in_reverse() {
     assert!(at(graph::id::repository()) < at(graph::id::image()));
     assert!(at(graph::id::image()) < at(graph::id::service()));
     assert!(run_api < at(graph::id::service()));
-    assert_eq!(created.len(), 5, "{created:?}");
+    let iam_api = at(graph::id::apis().child("iam.googleapis.com"));
+    assert!(iam_api < at(graph::id::run_account()));
+    assert!(at(graph::id::run_account()) < at(graph::id::service()));
+    assert_eq!(created.len(), 7, "{created:?}");
     let service = state.current(&graph::id::service()).unwrap();
     assert_eq!(
         service.inputs["template"][0]["containers"][0]["image"],
         json!("host/proj/horei/server@sha256:abc"),
         "the service runs the pushed digest"
+    );
+    assert_eq!(
+        service.inputs["template"][0]["service_account"],
+        json!("horei-run@proj.iam.gserviceaccount.com")
     );
 
     let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &quiet())
@@ -157,6 +164,7 @@ async fn apis_repository_image_service_in_order_and_torn_down_in_reverse() {
     let at = |id: adastra::NodeId| position(&deleted, &format!("delete {id}"));
     assert!(at(graph::id::service()) < at(graph::id::image()));
     assert!(at(graph::id::image()) < at(graph::id::repository()));
+    assert!(at(graph::id::service()) < at(graph::id::run_account()));
     assert!(state.nodes.is_empty());
 }
 
@@ -267,16 +275,19 @@ async fn gcs_store_locks_revisions_and_conflicts() {
     );
     let base = format!("http://127.0.0.1:{port}");
     wait_for(&format!("{base}/storage/v1/b")).await;
-    let store =
-        crate::gcs::GcsStore::with_endpoint(&base, "state-bucket", "horei/state.json", None);
-    assert!(store
-        .ensure_bucket("proj", "ASIA-NORTHEAST1")
+    let bucket = crate::gcs::Bucket::with_endpoint(
+        "state-bucket",
+        adastra::gcs::GcsAuth::AccessToken("test".into()),
+        &base,
+    );
+    let created = reqwest::Client::new()
+        .post(format!("{base}/storage/v1/b?project=proj"))
+        .json(&json!({"name": "state-bucket"}))
+        .send()
         .await
-        .unwrap());
-    assert!(!store
-        .ensure_bucket("proj", "ASIA-NORTHEAST1")
-        .await
-        .unwrap());
+        .unwrap();
+    assert!(created.status().is_success(), "{}", created.status());
+    let store = bucket.store("horei/state.json").unwrap();
 
     let (state, rev) = store.load().await.unwrap();
     assert!(state.nodes.is_empty());
@@ -306,11 +317,18 @@ async fn gcs_store_locks_revisions_and_conflicts() {
     let rev2 = store.save(&state, &rev1).await.unwrap();
     assert_ne!(rev2, rev1);
 
-    store
-        .put(&store.sanitized_key(), b"{}\n".to_vec())
-        .await
-        .unwrap();
-    assert_eq!(store.sanitized_key(), "horei/state.sanitized.json");
+    // The sanitized copy is another state object beside it.
+    assert_eq!(
+        crate::gcs::sanitized_key("horei/state"),
+        "horei/state.sanitized"
+    );
+    let copy = bucket.store("horei/state.sanitized").unwrap();
+    let (_, none) = copy.load().await.unwrap();
+    copy.save(&state, &none).await.unwrap();
+    assert_eq!(
+        bucket.describe("horei/state.sanitized"),
+        "gs://state-bucket/horei/state.sanitized.json"
+    );
 }
 
 /// Pushes the real nix-built image (`HOREI_TEST_IMAGE`) into a throwaway
