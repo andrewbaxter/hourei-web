@@ -204,7 +204,7 @@ async fn main() -> Result<()> {
     }
 
     let mut registry = Registry::new();
-    let host = exterra_adastra::Host::new(None)?;
+    let host = exterra_adastra::Host::new_with_log(None, provider_log())?;
     google::register(&host, &mut registry, &cli.providers.join("google"))
         .await
         .with_context(|| {
@@ -289,4 +289,19 @@ async fn sanitize(store: &Store, registry: &Registry, local: &Path) -> Result<()
         eprintln!("sanitized state: {}", local.display());
     }
     Ok(())
+}
+
+/// The google provider writes Go `log` lines (`2026/01/01 00:00:00 [DEBUG] …`)
+/// to stderr, which exterra reports at warn level since they are not
+/// structured. Keep real warnings and errors, drop the debug chatter.
+fn provider_log() -> impl Fn(&exterra_adastra::ProviderLog) + Send + Sync + 'static {
+    let inner = exterra_adastra::log_stderr(exterra_adastra::LogLevel::Warn);
+    move |l: &exterra_adastra::ProviderLog| {
+        if !["[DEBUG]", "[TRACE]", "[INFO]"]
+            .iter()
+            .any(|t| l.message.contains(t))
+        {
+            inner(l);
+        }
+    }
 }

@@ -313,7 +313,7 @@ async fn gcs_store_locks_revisions_and_conflicts() {
 }
 
 /// Pushes the real nix-built image (`HOREI_TEST_IMAGE`) into a throwaway
-/// local registry through the resource, then deletes it.
+/// local registry through the resource, then drops it from the graph.
 #[tokio::test]
 async fn pushed_image_round_trips_through_a_local_registry() {
     let Some(archive) = std::env::var("HOREI_TEST_IMAGE")
@@ -333,9 +333,7 @@ async fn pushed_image_round_trips_through_a_local_registry() {
     let config = dir.join("config.yml");
     std::fs::write(
         &config,
-        format!(
-            "version: 0.1\nstorage:\n  inmemory: {{}}\n  delete:\n    enabled: true\nhttp:\n  addr: 127.0.0.1:{port}\n"
-        ),
+        format!("version: 0.1\nstorage:\n  inmemory: {{}}\nhttp:\n  addr: 127.0.0.1:{port}\n"),
     )
     .unwrap();
     let _server = Child(
@@ -389,6 +387,8 @@ async fn pushed_image_round_trips_through_a_local_registry() {
     result.unwrap();
     assert!(state.current(&graph::id::image()).is_some());
 
+    // Removing it from the graph forgets it but leaves it pushed: earlier
+    // revisions may still run it, and the registry's cleanup policy prunes.
     let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &quiet())
         .await
         .into_parts();
@@ -400,9 +400,6 @@ async fn pushed_image_round_trips_through_a_local_registry() {
         .json()
         .await
         .unwrap();
-    assert!(
-        tags["tags"].is_null() || tags["tags"] == json!([]),
-        "{tags}"
-    );
+    assert_eq!(tags["tags"], json!([crate::image::tag_for(&archive)]));
     let _ = std::fs::remove_dir_all(&dir);
 }

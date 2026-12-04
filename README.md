@@ -136,7 +136,11 @@ flake.nix             Lean toolchain, crane builds (native, wasm, deploy staged 
     runs). The pushed image is a custom resource: the archive's store hash is
     the tag, `skopeo` pushes it and reads back the digest, and the service runs
     the digest, so a rebuilt image replaces the pushed image and updates the
-    service in one apply. State is kept in a GCS bucket by object generation
+    service in one apply. Replaced images stay in the registry (earlier
+    revisions still name them, for rollback; Artifact Registry also refuses to
+    delete tagged manifests); the repository's cleanup policy keeps the newest
+    ten and prunes older ones a day after upload, and destroying the repository
+    removes the rest, so the deploy key needs no image-delete permission. State is kept in a GCS bucket by object generation
     (conditional writes, a lock object created with `ifGenerationMatch=0`).
     After `apply`, `destroy` and `refresh` the program writes a *sanitized*
     state, every sensitive value replaced by a salted hash, next to the state

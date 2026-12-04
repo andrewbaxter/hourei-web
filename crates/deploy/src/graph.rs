@@ -12,6 +12,9 @@ use crate::google::*;
 use crate::image::BuildPushedImage;
 use adastra::{EventRef, Field, Graph, Refs};
 
+/// Image versions the registry keeps; older ones are pruned a day after upload.
+pub const KEEP_IMAGES: usize = 10;
+
 /// Everything the graph depends on that is not code: where to deploy and
 /// which image to run.
 #[derive(Clone, Debug)]
@@ -92,6 +95,33 @@ pub fn graph(cfg: &Config) -> Graph {
             .build()
             .set_project(cfg.project.as_str())
             .set_location(cfg.region.as_str())
+            // Replaced images are not deleted by the graph (see
+            // `image.rs`); the registry prunes them, keeping the newest few
+            // so earlier Cloud Run revisions stay runnable for rollback.
+            .set_cleanup_policies(Field::list([
+                BuildGoogleArtifactRegistryRepositoryInputsCleanupPolicies {
+                    id: "keep-recent".into(),
+                }
+                .build()
+                .set_action("KEEP")
+                .set_most_recent_versions(Field::list([
+                    BuildGoogleArtifactRegistryRepositoryInputsCleanupPoliciesMostRecentVersions {}
+                        .build()
+                        .set_keep_count(KEEP_IMAGES as f64),
+                ])),
+                BuildGoogleArtifactRegistryRepositoryInputsCleanupPolicies {
+                    id: "delete-old".into(),
+                }
+                .build()
+                .set_action("DELETE")
+                .set_condition(Field::list([
+                    BuildGoogleArtifactRegistryRepositoryInputsCleanupPoliciesCondition {}
+                        .build()
+                        .set_tag_state("ANY")
+                        .set_older_than("86400s"),
+                ])),
+            ]))
+            .set_cleanup_policy_dry_run(false)
             .after(EventRef::Node(registry_api.base().node.clone()))
             // The image names the repository by a string, not a reference, so
             // say explicitly that the repository outlives its images.

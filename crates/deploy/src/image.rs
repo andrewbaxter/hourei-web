@@ -4,6 +4,7 @@
 //! store path changes whenever the image content does, so a new build
 //! replaces the pushed image and the Cloud Run service picks up the digest.
 //! Pushing and inspecting go through `skopeo`, which must be on PATH.
+//! Deleting forgets the image without removing it (see `delete`).
 
 use crate::auth::Tokens;
 use adastra::{resource, Field, OpError, TypedCreated};
@@ -57,16 +58,13 @@ resource! {
         }))
     }
 
-    async fn delete(_ctx, instance, _params) {
-        let mut args = vec!["delete".to_string()];
-        args.extend(self.auth_flags("--", instance.inputs.insecure).await?);
-        args.push(format!("docker://{}", instance.outputs.tagged));
-        match skopeo(&args).await {
-            Ok(_) => Ok(()),
-            // Already gone (or the registry forbids deletes): nothing to hold on to.
-            Err(e) if e.contains("manifest unknown") || e.contains("not found") => Ok(()),
-            Err(e) => Err(OpError::failed(e)),
-        }
+    async fn delete(_ctx, _instance, _params) {
+        // Deliberately leaves the image in the registry: earlier Cloud Run
+        // revisions still name it by digest, so deleting it would break
+        // rollback, and Artifact Registry refuses to delete tagged manifests
+        // anyway. The repository's cleanup policy prunes old versions, and
+        // destroying the repository removes the rest.
+        Ok(())
     }
 
     async fn fetch(_ctx, instance) {
