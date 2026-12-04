@@ -40,7 +40,7 @@
         '';
 
         nativeSrc = stageCrates "native" [ "api" "eval" "cli" "server" "agents" ];
-        wasmSrc = stageCrates "wasm" [ "api" "eval" "wasm" ];
+        wasmSrc = stageCrates "wasm" [ "api" "eval" "explorer" ];
 
         # Staged sources are derivations, so crane cannot read their manifests
         # at evaluation time; vendor from the committed lock and name things
@@ -69,7 +69,7 @@
 
         wasmArgs = common // {
           pname = "horei-wasm";
-          cargoTomlContents = manifest "horei-wasm";
+          cargoTomlContents = manifest "horei-explorer";
           src = wasmSrc;
           cargoExtraArgs = "--offline --target wasm32-unknown-unknown";
           CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
@@ -103,13 +103,13 @@
           installPhaseCommand = ''
             mkdir -p $out
             wasm-bindgen --target web --out-dir $out/pkg --out-name horei \
-              target/wasm32-unknown-unknown/release/horei_wasm.wasm
+              target/wasm32-unknown-unknown/release/horei_explorer.wasm
           '';
         });
         # The static explorer: assets, generated statute data, wasm interpreter.
         site = pkgs.runCommand "horei-site" { nativeBuildInputs = [ horei ]; } ''
           mkdir -p $out
-          cp ${./site}/index.html ${./site}/app.js ${./site}/ai.js ${./site}/style.css $out/
+          cp ${./site}/index.html ${./site}/index_test.html ${./site}/style.js ${./site}/style_test.js ${./site}/style_export.d.ts ${./site}/ai.js $out/
           cp -r ${horeiWasm}/pkg $out/pkg
           horei --corpus ${leanCheck}/corpus.json site --snapshots ${./snapshots} --out $out/data
         '';
@@ -142,6 +142,7 @@
             pkgs.lean4
             toolchain
             pkgs.wasm-bindgen-cli
+            pkgs.typescript
             pkgs.python3
             pkgs.curl
             pkgs.jq

@@ -4,19 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>法令 in Lean</title>
-<link rel="stylesheet" href="style.css">
+<script src="style.js"></script>
+<script src="ai.js"></script>
 </head>
 <body>
-<header>
-  <a href="#/" class="brand">法令 in Lean</a>
-  <nav id="crumbs"></nav>
-  <span id="status" class="muted"></span>
-</header>
-<main id="main"><p class="muted">読み込み中…</p></main>
-<footer class="muted">
-  <span data-t="footer"></span>
-  <a href="https://github.com/rendaw/finapi">GitHub</a>
-</footer>
-<script type="module" src="app.js"></script>
+<script type="module">
+  import init from "./pkg/horei.js";
+  init({ module_or_path: "./pkg/horei_bg.wasm" });
+</script>
 </body>
 </html>

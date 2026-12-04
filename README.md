@@ -31,11 +31,13 @@ crates/
   api/                serde mirror of the export: the contract with everything downstream
   eval/               IR interpreter (partial inputs → needed inputs), forms, vector check
   cli/                `horei`: check-vectors, list, form, eval, site
-  wasm/               browser bindings (wasm-bindgen)
+  explorer/           the explorer application (wasm): pages in Rust, calling presentation components
+                      build.rs describes every component once → Rust glue + site/style_export.d.ts
   server/             `horei-server`: MCP over stdio or HTTP (htwrap), static host for the site
   agents/             `horei-agents`: encoding agents — prompt, build, feed back, record
 agents/               GUIDE.md (the agents' instructions); state.json and transcripts/ are generated
-site/                 static explorer (index.html, app.js, ai.js, style.css); data/ and pkg/ are generated
+site/                 presentation layer: style.js (components + CSS-in-JS), style_test.js + index_test.html
+                      (mock pages), ai.js (SDK loop), style_export.d.ts (generated contract); data/, pkg/ generated
 snapshots/<lawId>/    pinned e-Gov XML the encodings were written against
 flake.nix             Lean toolchain, crane builds (native and wasm staged separately), checks, site
 ```
@@ -63,8 +65,16 @@ flake.nix             Lean toolchain, crane builds (native and wasm staged separ
    static page shows each law with coverage status per element, a Lean button
    per element (or "not yet encoded"), term links from statute text to
    definitions, declaration pages with source, dependency graph and a form that
-   evaluates the rule in the browser through wasm. UI follows the browser
-   locale (English or Japanese) and falls back to Japanese.
+   evaluates the rule in the browser. UI follows the browser locale (English or
+   Japanese) and falls back to Japanese. The split follows sunwet: the
+   application is Rust compiled to wasm (`crates/explorer`), the components
+   are JavaScript with their CSS attached (`site/style.js`), the contract
+   between them is a `Func` list in `crates/explorer/build.rs` that generates
+   both the Rust call glue and `site/style_export.d.ts`, and
+   `site/index_test.html#<page>` renders every page from mock data for
+   reviewing style without data, wasm or a server. `tsc -p site` checks the
+   components against the declaration; a Rust test fails when the committed
+   declaration is stale.
 
 7. **MCP.** `horei-server` exposes the corpus to AI assistants: `list_laws`,
    `list_rules`, `search` (statute text and declarations), `get_provision`,
@@ -160,9 +170,11 @@ cd .. && cargo test              # interpreter vs Lean vectors (reads lean/.lake
 cargo run -p horei -- check-vectors
 cargo run -p horei -- form '«銀行法».«登録拒否事由»'
 cargo run -p horei -- site       # site/data from snapshots/ and the corpus
+cargo build --release -p horei-explorer --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-dir site/pkg --out-name horei \
-  "$(cargo metadata --format-version 1 | jq -r .target_directory)/wasm32-unknown-unknown/release/horei_wasm.wasm"
-python3 -m http.server -d site   # open http://localhost:8000/
+  "$(cargo metadata --format-version 1 | jq -r .target_directory)/wasm32-unknown-unknown/release/horei_explorer.wasm"
+python3 -m http.server -d site   # open http://localhost:8000/ (and /index_test.html#atoms for the style pages)
+tsc -p site                      # components vs the generated declaration
 cargo run -p horei-server -- --data site/data serve --static site   # same, plus MCP at /mcp
 cargo run -p horei-server -- --data site/data mcp-stdio             # for local MCP clients
 cargo run -p horei-agents -- plan 356AC0000000059 --article 52_61    # what is left to encode

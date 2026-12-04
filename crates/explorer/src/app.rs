@@ -1,0 +1,2102 @@
+//! Pages of the explorer. Data comes from `data/` (written by `horei site`),
+//! evaluation runs in-process through `horei-eval`, and every visual element is
+//! a presentation component from `site/style.js`.
+
+use crate::js::style_export::*;
+use crate::js::{self, El};
+use horei_api::{Decl, Export, FieldKind, FormField, Value};
+use horei_eval::Interpreter;
+use serde_json::Value as Json;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+// ---- strings --------------------------------------------------------------------
+
+fn t(key: &str) -> String {
+    let en = js::locale_en();
+    let s = match key {
+        "footer" => {
+            if en {
+                "Japanese law encoded in Lean 4; every definition is tied to an article, paragraph or item of the e-Gov XML."
+            } else {
+                "Lean 4 で符号化した日本法。各定義は e-Gov 法令 XML の条・項・号に対応する。"
+            }
+        }
+        "laws" => {
+            if en {
+                "Laws"
+            } else {
+                "法令"
+            }
+        }
+        "rules" => {
+            if en {
+                "Evaluable rules"
+            } else {
+                "評価できる規定"
+            }
+        }
+        "decls" => {
+            if en {
+                "declarations"
+            } else {
+                "定義"
+            }
+        }
+        "vectors" => {
+            if en {
+                "test cases"
+            } else {
+                "検証ケース"
+            }
+        }
+        "coverage" => {
+            if en {
+                "coverage"
+            } else {
+                "符号化率"
+            }
+        }
+        "cited" => {
+            if en {
+                "cited"
+            } else {
+                "直接引用"
+            }
+        }
+        "covered" => {
+            if en {
+                "covered by parent"
+            } else {
+                "上位で引用"
+            }
+        }
+        "partial" => {
+            if en {
+                "partly cited"
+            } else {
+                "一部引用"
+            }
+        }
+        "none" => {
+            if en {
+                "not encoded"
+            } else {
+                "未符号化"
+            }
+        }
+        "lean" => "Lean",
+        "notYet" => {
+            if en {
+                "This provision is not encoded yet."
+            } else {
+                "この条項はまだ符号化されていません。"
+            }
+        }
+        "provision" => {
+            if en {
+                "Provision"
+            } else {
+                "条項"
+            }
+        }
+        "term" => {
+            if en {
+                "Term"
+            } else {
+                "用語"
+            }
+        }
+        "module" => {
+            if en {
+                "Module"
+            } else {
+                "モジュール"
+            }
+        }
+        "kind" => {
+            if en {
+                "Kind"
+            } else {
+                "種別"
+            }
+        }
+        "deps" => {
+            if en {
+                "Depends on"
+            } else {
+                "参照している定義"
+            }
+        }
+        "usedBy" => {
+            if en {
+                "Used by"
+            } else {
+                "参照されている定義"
+            }
+        }
+        "source" => {
+            if en {
+                "Lean source"
+            } else {
+                "Lean ソース"
+            }
+        }
+        "form" => {
+            if en {
+                "Evaluate"
+            } else {
+                "判定フォーム"
+            }
+        }
+        "openForm" => {
+            if en {
+                "Evaluate this rule"
+            } else {
+                "この規定を判定する"
+            }
+        }
+        "graph" => {
+            if en {
+                "Dependency graph"
+            } else {
+                "依存グラフ"
+            }
+        }
+        "noIr" => {
+            if en {
+                "not evaluable"
+            } else {
+                "評価不可"
+            }
+        }
+        "result" => {
+            if en {
+                "Result"
+            } else {
+                "結果"
+            }
+        }
+        "true" => {
+            if en {
+                "Applies (true)"
+            } else {
+                "該当する（真）"
+            }
+        }
+        "false" => {
+            if en {
+                "Does not apply (false)"
+            } else {
+                "該当しない（偽）"
+            }
+        }
+        "pending" => {
+            if en {
+                "Pending — inputs needed"
+            } else {
+                "未確定 — 入力が必要です"
+            }
+        }
+        "needed" => {
+            if en {
+                "Waiting for input"
+            } else {
+                "入力待ち"
+            }
+        }
+        "consulted" => {
+            if en {
+                "Rules consulted"
+            } else {
+                "参照した規定"
+            }
+        }
+        "unknown" => {
+            if en {
+                "unknown"
+            } else {
+                "未入力"
+            }
+        }
+        "yes" => {
+            if en {
+                "yes"
+            } else {
+                "はい"
+            }
+        }
+        "no" => {
+            if en {
+                "no"
+            } else {
+                "いいえ"
+            }
+        }
+        "optNone" => {
+            if en {
+                "none"
+            } else {
+                "なし"
+            }
+        }
+        "optSome" => {
+            if en {
+                "present"
+            } else {
+                "あり"
+            }
+        }
+        "add" => {
+            if en {
+                "add"
+            } else {
+                "追加"
+            }
+        }
+        "remove" => {
+            if en {
+                "remove"
+            } else {
+                "削除"
+            }
+        }
+        "known" => {
+            if en {
+                "enter"
+            } else {
+                "入力する"
+            }
+        }
+        "open" => {
+            if en {
+                "open-textured"
+            } else {
+                "不確定概念"
+            }
+        }
+        "delegated" => {
+            if en {
+                "delegated"
+            } else {
+                "委任事項"
+            }
+        }
+        "defined" => {
+            if en {
+                "defined"
+            } else {
+                "定義語"
+            }
+        }
+        "mcp" => {
+            if en {
+                "AI integration (MCP)"
+            } else {
+                "AI 連携 (MCP)"
+            }
+        }
+        "mcpIntro" => {
+            if en {
+                "An MCP server over this corpus lets an AI assistant search statutes, read provisions with citations, inspect the Lean, and evaluate rules."
+            } else {
+                "この法令コーパスを AI アシスタントから使うための MCP サーバー。検索・条文取得・Lean 定義の参照・規定の判定ができます。"
+            }
+        }
+        "mcpUrl" => {
+            if en {
+                "Server URL"
+            } else {
+                "サーバー URL"
+            }
+        }
+        "mcpHosted" => {
+            if en {
+                "Connect to the hosted server"
+            } else {
+                "ホスト版に接続"
+            }
+        }
+        "mcpLocal" => {
+            if en {
+                "Run locally"
+            } else {
+                "ローカルで実行"
+            }
+        }
+        "mcpLocalIntro" => {
+            if en {
+                "Build the repository and start it over stdio."
+            } else {
+                "リポジトリをビルドし、stdio で起動します。"
+            }
+        }
+        "mcpClaudeDesktop" => {
+            if en {
+                "Claude Desktop / claude.ai: Settings → Connectors → Add custom connector → paste the URL above."
+            } else {
+                "Claude Desktop / claude.ai: 設定 → コネクタ → カスタムコネクタを追加 → 上の URL を貼り付け。"
+            }
+        }
+        "mcpOther" => {
+            if en {
+                "Other clients: paste this configuration."
+            } else {
+                "その他のクライアント: 以下の設定を貼り付け。"
+            }
+        }
+        "copy" => {
+            if en {
+                "copy"
+            } else {
+                "コピー"
+            }
+        }
+        "ai" => {
+            if en {
+                "AI assistant (bring your own key)"
+            } else {
+                "AI アシスタント (自分のキーで)"
+            }
+        }
+        "aiIntro" => {
+            if en {
+                "Enter an Anthropic API key and Claude is called directly from this page. The key lives only until the tab closes; the tools (search, provisions, evaluation) all run in the browser. Usage is billed to your key."
+            } else {
+                "Anthropic API キーを入力すると、このページから直接 Claude を呼び出します。キーはタブを閉じるまでだけ保持され、ツール（検索・条文・判定）はすべてブラウザ内で実行されます。利用料金はご自身のキーに課金されます。"
+            }
+        }
+        "aiPlaceholder" => {
+            if en {
+                "Ask a question (Ctrl+Enter to send)"
+            } else {
+                "質問を入力（Ctrl+Enter で送信）"
+            }
+        }
+        "send" => {
+            if en {
+                "Send"
+            } else {
+                "送信"
+            }
+        }
+        "you" => {
+            if en {
+                "You"
+            } else {
+                "あなた"
+            }
+        }
+        "aiNoKey" => {
+            if en {
+                "Enter an API key first."
+            } else {
+                "API キーを入力してください。"
+            }
+        }
+        "loading" => {
+            if en {
+                "loading…"
+            } else {
+                "読み込み中…"
+            }
+        }
+        "notFound" => {
+            if en {
+                "not found"
+            } else {
+                "見つかりません"
+            }
+        }
+        _ => key,
+    };
+    s.to_string()
+}
+
+fn kind_label(kind: &str) -> String {
+    let en = js::locale_en();
+    match kind {
+        "constitution" => {
+            if en {
+                "Constitution"
+            } else {
+                "憲法"
+            }
+        }
+        "act" => {
+            if en {
+                "Act"
+            } else {
+                "法律"
+            }
+        }
+        "cabinetOrder" => {
+            if en {
+                "Cabinet Order"
+            } else {
+                "政令"
+            }
+        }
+        "ordinance" => {
+            if en {
+                "Ordinance"
+            } else {
+                "府省令"
+            }
+        }
+        "rule" => {
+            if en {
+                "Rule"
+            } else {
+                "規則"
+            }
+        }
+        "publicNotice" => {
+            if en {
+                "Public Notice"
+            } else {
+                "告示"
+            }
+        }
+        "localOrdinance" => {
+            if en {
+                "Local Ordinance"
+            } else {
+                "条例"
+            }
+        }
+        "adminGuidance" => {
+            if en {
+                "Administrative guidance"
+            } else {
+                "行政指導"
+            }
+        }
+        "caseLaw" => {
+            if en {
+                "Case law"
+            } else {
+                "判例"
+            }
+        }
+        other => other,
+    }
+    .to_string()
+}
+
+// ---- data ---------------------------------------------------------------------------
+
+struct Data {
+    index: Json,
+    export: Export,
+    by_name: BTreeMap<String, usize>,
+    short_names: BTreeMap<String, Vec<String>>,
+    used_by: BTreeMap<String, Vec<String>>,
+    /// (term source, declaration), longest first.
+    terms: Vec<(String, String)>,
+    laws: RefCell<BTreeMap<String, Rc<Json>>>,
+}
+
+thread_local! {
+    static DATA: RefCell<Option<Rc<Data>>> = const { RefCell::new(None) };
+}
+
+fn data() -> Rc<Data> {
+    DATA.with(|d| d.borrow().clone()).expect("data loaded")
+}
+
+impl Data {
+    fn decl(&self, name: &str) -> Option<&horei_api::DeclExport> {
+        self.by_name.get(name).map(|&i| &self.export.decls[i])
+    }
+
+    async fn law(&self, law_id: &str) -> Result<Rc<Json>, JsValue> {
+        if let Some(l) = self.laws.borrow().get(law_id) {
+            return Ok(l.clone());
+        }
+        let text = js::fetch_text(&format!("data/law/{law_id}.json")).await?;
+        let v: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let rc = Rc::new(v);
+        self.laws
+            .borrow_mut()
+            .insert(law_id.to_string(), rc.clone());
+        Ok(rc)
+    }
+
+    fn instruments(&self) -> Vec<&Json> {
+        self.index
+            .get("instruments")
+            .and_then(|i| i.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default()
+    }
+}
+
+fn short(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+fn decl_href(name: &str) -> String {
+    format!("#/decl/{}", js_sys::encode_uri_component(name))
+}
+
+fn form_href(name: &str) -> String {
+    format!("#/form/{}", js_sys::encode_uri_component(name))
+}
+
+fn law_href(law_id: &str, path: Option<&str>) -> String {
+    match path {
+        Some(p) => format!("#/law/{law_id}/{p}"),
+        None => format!("#/law/{law_id}"),
+    }
+}
+
+fn provision_path(p: &horei_api::Provision) -> String {
+    p.path()
+}
+
+fn term_text(d: &horei_api::DeclExport) -> Option<String> {
+    let term = d.term.as_ref()?;
+    if js::locale_en() {
+        if let Some((_, s)) = term.translations.iter().find(|(l, _)| l == "en") {
+            return Some(s.clone());
+        }
+    }
+    Some(term.source.clone())
+}
+
+// ---- helpers over components -----------------------------------------------------
+
+fn text(s: &str) -> El {
+    js::text_node(s)
+}
+
+fn link(text: &str, href: &str) -> El {
+    leaf_link(LeafLinkArgs {
+        text: text.into(),
+        href: href.into(),
+        title: None,
+    })
+    .root
+}
+
+fn code(s: &str) -> El {
+    leaf_code_inline(LeafCodeInlineArgs { text: s.into() }).root
+}
+
+fn note(s: &str) -> El {
+    leaf_note(LeafNoteArgs { text: s.into() }).root
+}
+
+fn inline(children: Vec<El>) -> El {
+    cont_inline(ContInlineArgs { children }).root
+}
+
+fn par(children: Vec<El>) -> El {
+    cont_par(ContParArgs { children }).root
+}
+
+fn stack(children: Vec<El>) -> El {
+    cont_stack(ContStackArgs { children }).root
+}
+
+fn section(title: &str, body: El) -> El {
+    cont_section(ContSectionArgs {
+        title: title.into(),
+        body,
+    })
+    .root
+}
+
+/// Statute text with encoded terms linked to their definitions.
+fn link_terms(d: &Data, s: &str) -> El {
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut i = 0;
+    let chars: Vec<char> = s.chars().collect();
+    while i < chars.len() {
+        let rest: String = chars[i..].iter().collect();
+        if let Some((term, name)) = d
+            .terms
+            .iter()
+            .find(|(term, _)| rest.starts_with(term.as_str()))
+        {
+            if !buf.is_empty() {
+                out.push(text(&buf));
+                buf.clear();
+            }
+            out.push(
+                leaf_term_link(LeafTermLinkArgs {
+                    text: term.clone(),
+                    href: decl_href(name),
+                    title: name.clone(),
+                })
+                .root,
+            );
+            i += term.chars().count();
+        } else {
+            buf.push(chars[i]);
+            i += 1;
+        }
+    }
+    if !buf.is_empty() {
+        out.push(text(&buf));
+    }
+    inline(out)
+}
+
+/// Lean source with «name» tokens linked where they resolve to one declaration.
+fn link_lean(d: &Data, src: &str, self_name: &str) -> Vec<El> {
+    let mut out = Vec::new();
+    let mut rest = src;
+    while let Some(start) = rest.find('«') {
+        let after = &rest[start..];
+        let Some(end) = after.find('»') else { break };
+        let token = &after[..end + '»'.len_utf8()];
+        out.push(text(&rest[..start]));
+        match d.short_names.get(token) {
+            Some(c) if c.len() == 1 && c[0] != self_name => {
+                out.push(link(token, &decl_href(&c[0])))
+            }
+            _ => out.push(text(token)),
+        }
+        rest = &after[end + '»'.len_utf8()..];
+    }
+    out.push(text(rest));
+    out
+}
+
+fn decl_card(d: &Data, name: &str) -> El {
+    let Some(decl) = d.decl(name) else {
+        return note(&format!("{name}?"));
+    };
+    let mut header = vec![
+        link_code(name),
+        leaf_pill(LeafPillArgs {
+            text: decl.kind.clone(),
+            title: None,
+        })
+        .root,
+    ];
+    if matches!(decl.ir, Some(Decl::Function { .. })) {
+        header.push(
+            leaf_pill_link(LeafPillLinkArgs {
+                text: t("form"),
+                href: form_href(name),
+            })
+            .root,
+        );
+    }
+    let src = decl.source.clone().unwrap_or_else(|| decl.type_.clone());
+    cont_decl_card(ContDeclCardArgs {
+        header,
+        body: leaf_code_block(LeafCodeBlockArgs {
+            children: link_lean(d, &src, name),
+        })
+        .root,
+    })
+    .root
+}
+
+fn link_code(name: &str) -> El {
+    let a = leaf_link(LeafLinkArgs {
+        text: String::new(),
+        href: decl_href(name),
+        title: None,
+    })
+    .root;
+    a.append_child(&code(name)).unwrap();
+    a
+}
+
+fn provision_link(p: &horei_api::Provision) -> El {
+    let path = provision_path(p);
+    let title = if p.instrument.title.is_empty() {
+        p.instrument.law_id.clone()
+    } else {
+        p.instrument.title.clone()
+    };
+    link(
+        &format!("{title} {path}"),
+        &law_href(&p.instrument.law_id, Some(&path)),
+    )
+}
+
+// ---- routing --------------------------------------------------------------------------
+
+pub async fn main() {
+    let body = js::document().body().expect("body");
+    body.set_inner_html("");
+    body.append_child(&note(&t("loading"))).unwrap();
+    match load().await {
+        Ok(d) => DATA.with(|s| *s.borrow_mut() = Some(Rc::new(d))),
+        Err(e) => {
+            body.set_inner_html("");
+            body.append_child(
+                &leaf_pre(LeafPreArgs {
+                    text: format!("{e:?}"),
+                })
+                .root,
+            )
+            .unwrap();
+            return;
+        }
+    }
+    js::on_app(&js::window(), "hashchange", |_| {
+        wasm_bindgen_futures::spawn_local(route())
+    });
+    route().await;
+}
+
+async fn load() -> Result<Data, JsValue> {
+    let index_text = js::fetch_text("data/index.json").await?;
+    let corpus_text = js::fetch_text("data/corpus.json").await?;
+    let index: Json =
+        serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let mut by_name = BTreeMap::new();
+    let mut short_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut terms = Vec::new();
+    for (i, d) in export.decls.iter().enumerate() {
+        by_name.insert(d.name.clone(), i);
+        short_names
+            .entry(short(&d.name).to_string())
+            .or_default()
+            .push(d.name.clone());
+        for dep in &d.deps {
+            used_by.entry(dep.clone()).or_default().push(d.name.clone());
+        }
+        if let Some(term) = &d.term {
+            terms.push((term.source.clone(), d.name.clone()));
+        }
+    }
+    terms.sort_by_key(|(s, _)| std::cmp::Reverse(s.chars().count()));
+    Ok(Data {
+        index,
+        export,
+        by_name,
+        short_names,
+        used_by,
+        terms,
+        laws: RefCell::new(BTreeMap::new()),
+    })
+}
+
+async fn route() {
+    js::clear_page_closures();
+    let d = data();
+    let hash = js::hash();
+    let parts: Vec<String> = hash
+        .trim_start_matches('#')
+        .trim_start_matches('/')
+        .split('/')
+        .map(|p| {
+            js_sys::decode_uri_component(p)
+                .map(String::from)
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut crumbs = vec![link(&t("laws"), "#/")];
+    let status = text("");
+    let body = match parts.first().map(String::as_str) {
+        None | Some("") => view_index(&d),
+        Some("law") if parts.len() >= 2 => {
+            crumbs.push(link(&parts[1], &law_href(&parts[1], None)));
+            match d.law(&parts[1]).await {
+                Ok(law) => {
+                    if parts.len() >= 3 {
+                        let path = parts[2..].join("/");
+                        view_article(&d, &parts[1], &law, &path)
+                    } else {
+                        view_toc(&parts[1], &law)
+                    }
+                }
+                Err(e) => {
+                    leaf_pre(LeafPreArgs {
+                        text: format!("{e:?}"),
+                    })
+                    .root
+                }
+            }
+        }
+        Some("decl") if parts.len() >= 2 => {
+            crumbs.push(link(short(&parts[1]), &decl_href(&parts[1])));
+            view_decl(&d, &parts[1])
+        }
+        Some("form") if parts.len() >= 2 => {
+            crumbs.push(link(short(&parts[1]), &decl_href(&parts[1])));
+            crumbs.push(link(&t("form"), &form_href(&parts[1])));
+            view_form(&d, &parts[1])
+        }
+        Some("mcp") => {
+            crumbs.push(link(&t("mcp"), "#/mcp"));
+            view_mcp()
+        }
+        Some("ai") => {
+            crumbs.push(link(&t("ai"), "#/ai"));
+            // The assistant's tools search statute text, so have every law in memory.
+            for i in d.instruments() {
+                if let Some(id) = i.get("law_id").and_then(|x| x.as_str()) {
+                    let _ = d.law(id).await;
+                }
+            }
+            view_ai(&d)
+        }
+        _ => note(&t("notFound")),
+    };
+    let page = page_main(PageMainArgs {
+        crumbs,
+        status,
+        body,
+        footer: t("footer"),
+        footer_link_text: "GitHub".into(),
+        footer_link_href: "https://github.com/rendaw/finapi".into(),
+    })
+    .root;
+    let doc_body = js::document().body().expect("body");
+    doc_body.set_inner_html("");
+    doc_body.append_child(&page).unwrap();
+    js::window().scroll_to_with_x_and_y(0.0, 0.0);
+    if let Some(target) = hash
+        .rsplit('/')
+        .next()
+        .filter(|_| parts.first().map(String::as_str) == Some("law") && parts.len() >= 3)
+    {
+        let _ = target;
+        if let Some(el) = js::document().get_element_by_id(&format!("p-{}", parts[2..].join("/"))) {
+            el.scroll_into_view();
+        }
+    }
+}
+
+// ---- index ------------------------------------------------------------------------------
+
+fn counts(i: &Json) -> (f64, f64, f64, f64) {
+    let c = |k: &str| {
+        i.get("counts")
+            .and_then(|c| c.get(k))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+    };
+    (c("cited"), c("covered"), c("partial"), c("none"))
+}
+
+fn coverage_bar(i: &Json) -> El {
+    let (cited, covered, partial, none) = counts(i);
+    let title = format!(
+        "{}: {cited}, {}: {covered}, {}: {partial}, {}: {none}",
+        t("cited"),
+        t("covered"),
+        t("partial"),
+        t("none")
+    );
+    inline(vec![
+        leaf_coverage_bar(LeafCoverageBarArgs {
+            cited,
+            covered,
+            partial,
+            none,
+            title,
+        })
+        .root,
+        text(" "),
+        note_inline(&format!(
+            "{}+{}/{}",
+            cited,
+            covered,
+            cited + covered + partial + none
+        )),
+    ])
+}
+
+fn note_inline(s: &str) -> El {
+    leaf_pill(LeafPillArgs {
+        text: s.into(),
+        title: None,
+    })
+    .root
+}
+
+fn view_index(d: &Data) -> El {
+    let rows: Vec<Vec<El>> = d
+        .instruments()
+        .iter()
+        .map(|i| {
+            let id = i["law_id"].as_str().unwrap_or("");
+            let title = i["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+            vec![
+                link(title, &law_href(id, None)),
+                text(
+                    &i.get("kind")
+                        .and_then(|k| k.as_str())
+                        .map(kind_label)
+                        .unwrap_or_default(),
+                ),
+                code(i["revision_id"].as_str().unwrap_or("")),
+                coverage_bar(i),
+                text(
+                    &i.get("decls")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0)
+                        .to_string(),
+                ),
+            ]
+        })
+        .collect();
+    let table = cont_table(ContTableArgs {
+        headers: vec![
+            t("laws"),
+            String::new(),
+            "e-Gov".into(),
+            t("coverage"),
+            t("decls"),
+        ],
+        rows,
+    })
+    .root;
+    let rules: Vec<&horei_api::DeclExport> = d
+        .export
+        .decls
+        .iter()
+        .filter(|x| matches!(x.ir, Some(Decl::Function { .. })))
+        .collect();
+    let list = cont_link_list(ContLinkListArgs {
+        hrefs: rules.iter().map(|x| decl_href(&x.name)).collect(),
+        texts: rules.iter().map(|x| short(&x.name).to_string()).collect(),
+        notes: rules
+            .iter()
+            .map(|x| term_text(x).unwrap_or_default())
+            .collect(),
+        pill_texts: rules.iter().map(|_| t("form")).collect(),
+        pill_hrefs: rules.iter().map(|x| form_href(&x.name)).collect(),
+    })
+    .root;
+    let totals = format!(
+        "{} {}, {} {}",
+        d.index.get("decls").and_then(|x| x.as_u64()).unwrap_or(0),
+        t("decls"),
+        d.index.get("vectors").and_then(|x| x.as_u64()).unwrap_or(0),
+        t("vectors")
+    );
+    stack(vec![
+        page_title(PageTitleArgs {
+            title: t("laws"),
+            subtitle: None,
+        })
+        .root,
+        table,
+        note(&totals),
+        section(&t("rules"), list),
+        par(vec![
+            link(&t("ai"), "#/ai"),
+            text(" · "),
+            link(&t("mcp"), "#/mcp"),
+        ]),
+    ])
+}
+
+// ---- statute --------------------------------------------------------------------------------
+
+fn node_label(n: &Json) -> String {
+    ["title", "caption"]
+        .iter()
+        .filter_map(|k| n.get(*k).and_then(|v| v.as_str()))
+        .collect::<Vec<_>>()
+        .join("　")
+}
+
+fn children(n: &Json) -> Vec<&Json> {
+    n.get("children")
+        .and_then(|c| c.as_array())
+        .map(|a| a.iter().collect())
+        .unwrap_or_default()
+}
+
+fn view_toc(law_id: &str, law: &Json) -> El {
+    fn build(law_id: &str, n: &Json) -> El {
+        let label = node_label(n);
+        if n.get("tag").and_then(|x| x.as_str()) == Some("Article") {
+            let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("none");
+            let path = n.get("path").and_then(|p| p.as_str());
+            let lab = inline(vec![
+                leaf_status_dot(LeafStatusDotArgs {
+                    status: status.into(),
+                })
+                .root,
+                link(
+                    if label.is_empty() {
+                        n["tag"].as_str().unwrap_or("")
+                    } else {
+                        &label
+                    },
+                    &law_href(law_id, path),
+                ),
+            ]);
+            return cont_toc_node(ContTocNodeArgs {
+                label: lab,
+                children: vec![],
+                container: false,
+            })
+            .root;
+        }
+        let kids = children(n)
+            .into_iter()
+            .filter(|c| c.get("tag").and_then(|x| x.as_str()) != Some("Paragraph"))
+            .map(|c| build(law_id, c))
+            .collect();
+        cont_toc_node(ContTocNodeArgs {
+            label: text(if label.is_empty() {
+                n["tag"].as_str().unwrap_or("")
+            } else {
+                &label
+            }),
+            children: kids,
+            container: true,
+        })
+        .root
+    }
+    let subtitle = inline(vec![
+        text(law["law_num"].as_str().unwrap_or("")),
+        text(" · "),
+        code(law["revision_id"].as_str().unwrap_or("")),
+    ]);
+    stack(vec![
+        page_title(PageTitleArgs {
+            title: law["title"].as_str().unwrap_or("").into(),
+            subtitle: Some(subtitle),
+        })
+        .root,
+        cont_toc_root(ContTocRootArgs {
+            children: children(&law["root"])
+                .into_iter()
+                .map(|c| build(law_id, c))
+                .collect(),
+        })
+        .root,
+    ])
+}
+
+fn find<'a>(n: &'a Json, path: &str) -> Option<&'a Json> {
+    if n.get("path").and_then(|p| p.as_str()) == Some(path) {
+        return Some(n);
+    }
+    children(n).into_iter().find_map(|c| find(c, path))
+}
+
+fn own_decls(n: &Json) -> Vec<String> {
+    n.get("decls")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn descendant_decls(n: &Json, out: &mut Vec<String>) {
+    for c in children(n) {
+        out.extend(own_decls(c));
+        descendant_decls(c, out);
+    }
+}
+
+fn view_article(d: &Rc<Data>, law_id: &str, law: &Json, path: &str) -> El {
+    let article = path.split('/').next().unwrap_or(path);
+    let Some(node) = find(&law["root"], article) else {
+        return note(&format!("{}: {path}", t("notFound")));
+    };
+    /// `inherited`: declarations of the nearest cited ancestor, shown for covered elements.
+    fn render(d: &Rc<Data>, law_id: &str, n: &Json, inherited: &[String]) -> El {
+        let path = n.get("path").and_then(|p| p.as_str()).map(str::to_string);
+        let status = n
+            .get("status")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let own = own_decls(n);
+        // What the button reveals: own declarations, else the ancestor's, else the descendants'.
+        let decls: Vec<String> = if !own.is_empty() {
+            own.clone()
+        } else if status == "covered" {
+            inherited.to_vec()
+        } else {
+            let mut v = Vec::new();
+            descendant_decls(n, &mut v);
+            v
+        };
+        let (button, panel, anchor, id) = match &path {
+            Some(p) => {
+                let panel = cont_lean_panel(ContLeanPanelArgs {}).root;
+                let btn = input_provision_button(InputProvisionButtonArgs {
+                    status: status.clone(),
+                    count: own.len() as f64,
+                    path: p.clone(),
+                    label_lean: t("lean"),
+                    label_unencoded: t("none"),
+                })
+                .root;
+                let filled = Rc::new(RefCell::new(false));
+                let (d2, panel2, decls2, p2) = (d.clone(), panel.clone(), decls.clone(), p.clone());
+                js::on(&btn, "click", move |_| {
+                    if !*filled.borrow() {
+                        *filled.borrow_mut() = true;
+                        if decls2.is_empty() {
+                            panel2
+                                .append_child(&par(vec![
+                                    text(&t("notYet")),
+                                    text(" "),
+                                    code(&format!("@[provision \"{p2}\"]")),
+                                ]))
+                                .unwrap();
+                        } else {
+                            for name in &decls2 {
+                                panel2.append_child(&decl_card(&d2, name)).unwrap();
+                            }
+                        }
+                    }
+                    let hidden_class = class_hidden(ClassHiddenArgs {}).value;
+                    js::set_hidden(&panel2, !panel2.class_list().contains(&hidden_class));
+                });
+                (
+                    Some(btn),
+                    Some(panel),
+                    Some(
+                        leaf_anchor(LeafAnchorArgs {
+                            href: law_href(law_id, Some(p)),
+                        })
+                        .root,
+                    ),
+                    Some(format!("p-{p}")),
+                )
+            }
+            None => (None, None, None, None),
+        };
+        let title = node_label(n);
+        let body_text = n
+            .get("text")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| link_terms(d, s));
+        let pass_down: Vec<String> = if own.is_empty() {
+            inherited.to_vec()
+        } else {
+            own.clone()
+        };
+        let kids = children(n)
+            .into_iter()
+            .map(|c| render(d, law_id, c, &pass_down))
+            .collect();
+        cont_statute_element(ContStatuteElementArgs {
+            status,
+            id,
+            button,
+            title: if title.is_empty() { None } else { Some(title) },
+            text: body_text,
+            anchor,
+            panel,
+            children: kids,
+        })
+        .root
+    }
+    stack(vec![
+        page_title(PageTitleArgs {
+            title: law["title"].as_str().unwrap_or("").into(),
+            subtitle: Some(link(
+                law["law_num"].as_str().unwrap_or(""),
+                &law_href(law_id, None),
+            )),
+        })
+        .root,
+        render(d, law_id, node, &[]),
+    ])
+}
+
+// ---- declarations ---------------------------------------------------------------------------
+
+fn view_decl(d: &Data, name: &str) -> El {
+    let Some(decl) = d.decl(name) else {
+        return note(&format!("{}: {name}", t("notFound")));
+    };
+    let mut labels = Vec::new();
+    let mut values = Vec::new();
+    if let Some(p) = &decl.provision {
+        labels.push(t("provision"));
+        values.push(provision_link(p));
+    }
+    if let Some(term) = &decl.term {
+        labels.push(t("term"));
+        let mut parts = vec![text(&term.source), text(" ")];
+        for (l, s) in &term.translations {
+            parts.push(
+                leaf_pill(LeafPillArgs {
+                    text: format!("{l}: {s}"),
+                    title: None,
+                })
+                .root,
+            );
+        }
+        let status = match term.status {
+            horei_api::TermStatus::OpenTextured => t("open"),
+            horei_api::TermStatus::Delegated => t("delegated"),
+            horei_api::TermStatus::Defined => t("defined"),
+        };
+        parts.push(
+            leaf_pill(LeafPillArgs {
+                text: status,
+                title: None,
+            })
+            .root,
+        );
+        values.push(inline(parts));
+    }
+    labels.push(t("kind"));
+    let ir_pill = match (&decl.ir, &decl.ir_error) {
+        (Some(Decl::Function { .. }), _) => Some(
+            leaf_pill(LeafPillArgs {
+                text: "function".into(),
+                title: None,
+            })
+            .root,
+        ),
+        (Some(Decl::Structure { .. }), _) => Some(
+            leaf_pill(LeafPillArgs {
+                text: "structure".into(),
+                title: None,
+            })
+            .root,
+        ),
+        (Some(Decl::Enum { .. }), _) => Some(
+            leaf_pill(LeafPillArgs {
+                text: "enum".into(),
+                title: None,
+            })
+            .root,
+        ),
+        (None, Some(e)) => Some(
+            leaf_pill(LeafPillArgs {
+                text: t("noIr"),
+                title: Some(e.clone()),
+            })
+            .root,
+        ),
+        (None, None) => None,
+    };
+    values.push(inline(
+        [
+            vec![text(&decl.kind), text(" ")],
+            ir_pill.into_iter().collect(),
+        ]
+        .concat(),
+    ));
+    labels.push(t("module"));
+    values.push(code(&format!(
+        "{}{}",
+        decl.module,
+        decl.range.map(|(a, _)| format!(":{a}")).unwrap_or_default()
+    )));
+    let mut out = vec![
+        page_title(PageTitleArgs {
+            title: String::new(),
+            subtitle: None,
+        })
+        .root,
+        cont_meta_grid(ContMetaGridArgs { labels, values }).root,
+    ];
+    // the title is code; replace the empty h1's text
+    if let Some(h1) = out[0].query_selector("h1").ok().flatten() {
+        h1.append_child(&code(name)).unwrap();
+    }
+    if let Some(doc) = &decl.doc {
+        out.push(par(vec![text(doc)]));
+    }
+    if matches!(decl.ir, Some(Decl::Function { .. })) {
+        out.push(par(vec![
+            leaf_action_link(LeafActionLinkArgs {
+                text: t("openForm"),
+                href: form_href(name),
+            })
+            .root,
+        ]));
+    }
+    if let Some(e) = &decl.ir_error {
+        out.push(par(vec![text(&format!("{}: ", t("noIr"))), code(e)]));
+    }
+    let src = decl.source.clone().unwrap_or_else(|| decl.type_.clone());
+    out.push(section(
+        &t("source"),
+        leaf_code_block(LeafCodeBlockArgs {
+            children: link_lean(d, &src, name),
+        })
+        .root,
+    ));
+    let used: Vec<String> = d.used_by.get(name).cloned().unwrap_or_default();
+    out.push(section(
+        &t("graph"),
+        leaf_dep_graph(LeafDepGraphArgs {
+            dep_labels: decl.deps.iter().map(|x| short(x).to_string()).collect(),
+            dep_hrefs: decl.deps.iter().map(|x| decl_href(x)).collect(),
+            center: short(name).to_string(),
+            center_href: decl_href(name),
+            used_labels: used.iter().map(|x| short(x).to_string()).collect(),
+            used_hrefs: used.iter().map(|x| decl_href(x)).collect(),
+        })
+        .root,
+    ));
+    let list = |names: &[String]| {
+        cont_link_list(ContLinkListArgs {
+            hrefs: names.iter().map(|n| decl_href(n)).collect(),
+            texts: names.to_vec(),
+            notes: names
+                .iter()
+                .map(|n| d.decl(n).and_then(term_text).unwrap_or_default())
+                .collect(),
+            pill_texts: names.iter().map(|_| String::new()).collect(),
+            pill_hrefs: names.iter().map(|_| String::new()).collect(),
+        })
+        .root
+    };
+    if !decl.deps.is_empty() {
+        out.push(section(&t("deps"), list(&decl.deps)));
+    }
+    if !used.is_empty() {
+        out.push(section(&t("usedBy"), list(&used)));
+    }
+    stack(out)
+}
+
+// ---- forms -------------------------------------------------------------------------------------
+
+type Setter = Rc<dyn Fn(Option<Value>)>;
+type Redraw = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+struct FormState {
+    inputs: RefCell<BTreeMap<String, Value>>,
+}
+
+fn view_form(d: &Rc<Data>, name: &str) -> El {
+    let Some(decl) = d.decl(name) else {
+        return note(&format!("{}: {name}", t("notFound")));
+    };
+    let schema = match Interpreter::new(&d.export).form(name) {
+        Ok(s) => s,
+        Err(e) => {
+            return leaf_pre(LeafPreArgs {
+                text: e.to_string(),
+            })
+            .root
+        }
+    };
+    let state = Rc::new(FormState {
+        inputs: RefCell::new(BTreeMap::new()),
+    });
+    let result_slot = stack(vec![]);
+    let fields = stack(vec![]);
+    let refresh: Rc<dyn Fn()> = {
+        let (d, state, result_slot, fields, name) = (
+            d.clone(),
+            state.clone(),
+            result_slot.clone(),
+            fields.clone(),
+            name.to_string(),
+        );
+        Rc::new(move || {
+            let r = Interpreter::new(&d.export).evaluate(&name, &state.inputs.borrow());
+            result_slot.set_inner_html("");
+            let needed_class = class_needed(ClassNeededArgs {}).value;
+            match r {
+                Err(e) => result_slot
+                    .append_child(
+                        &leaf_pre(LeafPreArgs {
+                            text: e.to_string(),
+                        })
+                        .root,
+                    )
+                    .map(|_| ())
+                    .unwrap(),
+                Ok(ev) => {
+                    let needed: Vec<String> = ev.needed.iter().map(ToString::to_string).collect();
+                    if let Ok(list) = fields.query_selector_all("[data-path]") {
+                        for i in 0..list.length() {
+                            if let Some(el) = list.get(i).and_then(|n| n.dyn_into::<El>().ok()) {
+                                let p = el.get_attribute("data-path").unwrap_or_default();
+                                js::set_class(&el, &needed_class, needed.contains(&p));
+                            }
+                        }
+                    }
+                    let (state_s, title) = match &ev.value {
+                        Value::Bool(true) => ("true", t("true")),
+                        Value::Bool(false) => ("false", t("false")),
+                        _ => ("pending", t("pending")),
+                    };
+                    let mut lines = Vec::new();
+                    if state_s == "pending" && !needed.is_empty() {
+                        let mut parts = vec![text(&format!("{}: ", t("needed")))];
+                        for (i, p) in needed.iter().enumerate() {
+                            if i > 0 {
+                                parts.push(text(", "));
+                            }
+                            parts.push(code(p));
+                        }
+                        lines.push(inline(parts));
+                    }
+                    let mut parts = vec![text(&format!("{}: ", t("consulted")))];
+                    for (i, c) in ev.consulted.iter().enumerate() {
+                        if i > 0 {
+                            parts.push(text(", "));
+                        }
+                        parts.push(link(short(c), &decl_href(c)));
+                    }
+                    lines.push(inline(parts));
+                    result_slot
+                        .append_child(
+                            &leaf_result_box(LeafResultBoxArgs {
+                                state: state_s.into(),
+                                title: format!("{}: {title}", t("result")),
+                                lines,
+                            })
+                            .root,
+                        )
+                        .unwrap();
+                }
+            }
+        })
+    };
+    for f in &schema {
+        let (state2, refresh2, pname) = (state.clone(), refresh.clone(), f.name.clone());
+        let set: Setter = Rc::new(move |v| {
+            match v {
+                Some(v) => state2.inputs.borrow_mut().insert(pname.clone(), v),
+                None => state2.inputs.borrow_mut().remove(&pname),
+            };
+            refresh2();
+        });
+        fields
+            .append_child(&render_field(d, f, &f.name, set))
+            .unwrap();
+    }
+    refresh();
+    let mut out = vec![
+        page_title(PageTitleArgs {
+            title: String::new(),
+            subtitle: decl.provision.as_ref().map(provision_link),
+        })
+        .root,
+    ];
+    if let Some(h1) = out[0].query_selector("h1").ok().flatten() {
+        h1.append_child(&code(name)).unwrap();
+    }
+    if let Some(doc) = &decl.doc {
+        out.push(par(vec![text(doc)]));
+    }
+    out.push(result_slot);
+    out.push(fields);
+    stack(out)
+}
+
+fn select(values: &[(&str, String)], unknown: bool, on_change: impl Fn(String) + 'static) -> El {
+    let sel = input_select(InputSelectArgs {
+        values: values.iter().map(|(v, _)| v.to_string()).collect(),
+        labels: values.iter().map(|(_, l)| l.clone()).collect(),
+        unknown_label: if unknown { Some(t("unknown")) } else { None },
+    })
+    .root;
+    let sel2 = sel.clone();
+    js::on(&sel, "change", move |_| on_change(js::input_value(&sel2)));
+    sel
+}
+
+/// One input, with `set(Some(value))` on change and `set(None)` for unknown.
+fn render_field(d: &Rc<Data>, f: &FormField, path: &str, set: Setter) -> El {
+    let control: El = match &f.kind {
+        FieldKind::Bool => select(&[("true", t("yes")), ("false", t("no"))], true, move |v| {
+            set(match v.as_str() {
+                "true" => Some(Value::Bool(true)),
+                "false" => Some(Value::Bool(false)),
+                _ => None,
+            })
+        }),
+        FieldKind::Nat => {
+            let i = input_text(InputTextArgs {
+                kind: "number".into(),
+                placeholder: None,
+                value: None,
+                size: 0.0,
+            })
+            .root;
+            let i2 = i.clone();
+            js::on(&i, "input", move |_| {
+                set(js::input_value(&i2).parse::<u64>().ok().map(Value::Nat))
+            });
+            i
+        }
+        FieldKind::Date => {
+            let i = input_text(InputTextArgs {
+                kind: "date".into(),
+                placeholder: None,
+                value: None,
+                size: 0.0,
+            })
+            .root;
+            let i2 = i.clone();
+            js::on(&i, "input", move |_| {
+                let v = js::input_value(&i2);
+                let parts: Vec<u64> = v.split('-').filter_map(|p| p.parse().ok()).collect();
+                set(if parts.len() == 3 {
+                    Some(Value::Date(horei_api::Date {
+                        year: parts[0],
+                        month: parts[1],
+                        day: parts[2],
+                    }))
+                } else {
+                    None
+                });
+            });
+            i
+        }
+        FieldKind::Enum { ty, ctors } => {
+            let ty = ty.clone();
+            let opts: Vec<(&str, String)> = ctors
+                .iter()
+                .map(|c| {
+                    (
+                        c.name.as_str(),
+                        c.doc
+                            .as_ref()
+                            .map(|doc| format!("{} — {doc}", c.name))
+                            .unwrap_or_else(|| c.name.clone()),
+                    )
+                })
+                .collect();
+            select(&opts, true, move |v| {
+                set(if v.is_empty() {
+                    None
+                } else {
+                    Some(Value::Ctor {
+                        ty: ty.clone(),
+                        name: v,
+                    })
+                })
+            })
+        }
+        FieldKind::Option { inner } => {
+            let inner_val: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+            let mode: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+            let sub = stack(vec![]);
+            js::set_hidden(&sub, true);
+            let emit: Rc<dyn Fn()> = {
+                let (set, inner_val, mode) = (set.clone(), inner_val.clone(), mode.clone());
+                Rc::new(move || match mode.borrow().as_str() {
+                    "none" => set(Some(Value::None)),
+                    "some" => set(Some(Value::Some(Box::new(
+                        inner_val.borrow().clone().unwrap_or(Value::Unknown),
+                    )))),
+                    _ => set(None),
+                })
+            };
+            let sel = {
+                let (sub, mode, emit) = (sub.clone(), mode.clone(), emit.clone());
+                select(
+                    &[("none", t("optNone")), ("some", t("optSome"))],
+                    true,
+                    move |v| {
+                        js::set_hidden(&sub, v != "some");
+                        *mode.borrow_mut() = v;
+                        emit();
+                    },
+                )
+            };
+            let inner_set: Setter = {
+                let (inner_val, emit) = (inner_val.clone(), emit.clone());
+                Rc::new(move |v| {
+                    *inner_val.borrow_mut() = v;
+                    emit();
+                })
+            };
+            sub.append_child(&render_field(d, inner, &format!("{path}?"), inner_set))
+                .unwrap();
+            cont_control_group(ContControlGroupArgs {
+                children: vec![sel, sub],
+            })
+            .root
+        }
+        FieldKind::List { elem } => {
+            let items: Rc<RefCell<Vec<Option<Value>>>> = Rc::new(RefCell::new(Vec::new()));
+            let known = Rc::new(RefCell::new(false));
+            let editor = cont_list_editor(ContListEditorArgs {
+                add_label: t("add"),
+            });
+            js::set_hidden(&editor.root, true);
+            let emit: Rc<dyn Fn()> = {
+                let (set, items, known) = (set.clone(), items.clone(), known.clone());
+                Rc::new(move || {
+                    if *known.borrow() {
+                        set(Some(Value::List(
+                            items
+                                .borrow()
+                                .iter()
+                                .map(|v| v.clone().unwrap_or(Value::Unknown))
+                                .collect(),
+                        )))
+                    } else {
+                        set(None)
+                    }
+                })
+            };
+            let redraw: Redraw = Rc::new(RefCell::new(None));
+            {
+                let (d, elem, f_name, path, items, emit, redraw_ref, items_el) = (
+                    d.clone(),
+                    (**elem).clone(),
+                    f.name.clone(),
+                    path.to_string(),
+                    items.clone(),
+                    emit.clone(),
+                    redraw.clone(),
+                    editor.items.clone(),
+                );
+                let f = Rc::new(move || {
+                    items_el.set_inner_html("");
+                    let n = items.borrow().len();
+                    for i in 0..n {
+                        let (items_i, emit_i) = (items.clone(), emit.clone());
+                        let set_i: Setter = Rc::new(move |v| {
+                            if let Some(slot) = items_i.borrow_mut().get_mut(i) {
+                                *slot = v;
+                            }
+                            emit_i();
+                        });
+                        let mut sub = elem.clone();
+                        sub.name = format!("{f_name}[{i}]");
+                        let body = render_field(&d, &sub, &format!("{path}[{i}]"), set_i);
+                        let row = cont_list_row(ContListRowArgs {
+                            remove_label: t("remove"),
+                            body,
+                        });
+                        let (items_r, emit_r, redraw_r) =
+                            (items.clone(), emit.clone(), redraw_ref.clone());
+                        js::on(&row.remove, "click", move |_| {
+                            items_r.borrow_mut().remove(i);
+                            if let Some(r) = redraw_r.borrow().clone() {
+                                r();
+                            }
+                            emit_r();
+                        });
+                        items_el.append_child(&row.root).unwrap();
+                    }
+                });
+                *redraw.borrow_mut() = Some(f);
+            }
+            {
+                let (items, emit, redraw) = (items.clone(), emit.clone(), redraw.clone());
+                js::on(&editor.add, "click", move |_| {
+                    items.borrow_mut().push(None);
+                    if let Some(r) = redraw.borrow().clone() {
+                        r();
+                    }
+                    emit();
+                });
+            }
+            let sel = {
+                let (root, known, emit) = (editor.root.clone(), known.clone(), emit.clone());
+                select(&[("known", t("known"))], true, move |v| {
+                    *known.borrow_mut() = v == "known";
+                    js::set_hidden(&root, v != "known");
+                    emit();
+                })
+            };
+            cont_control_group(ContControlGroupArgs {
+                children: vec![sel, editor.root],
+            })
+            .root
+        }
+        FieldKind::Record { ty, fields } => {
+            let values: Rc<RefCell<BTreeMap<String, Value>>> =
+                Rc::new(RefCell::new(BTreeMap::new()));
+            let ty = ty.clone();
+            let emit: Rc<dyn Fn()> = {
+                let (set, values, ty) = (set.clone(), values.clone(), ty.clone());
+                Rc::new(move || {
+                    set(Some(Value::Record {
+                        ty: ty.clone(),
+                        fields: values.borrow().clone(),
+                    }))
+                })
+            };
+            let mut kids = Vec::new();
+            for sub in fields {
+                let (values, emit, key) = (values.clone(), emit.clone(), sub.name.clone());
+                let set_sub: Setter = Rc::new(move |v| {
+                    match v {
+                        Some(v) => values.borrow_mut().insert(key.clone(), v),
+                        None => values.borrow_mut().remove(&key),
+                    };
+                    emit();
+                });
+                kids.push(render_field(
+                    d,
+                    sub,
+                    &format!("{path}.{}", sub.name),
+                    set_sub,
+                ));
+            }
+            // a record is always "present"; announce it so unknown fields get paths
+            emit();
+            return cont_fieldset(ContFieldsetArgs {
+                legend: f.name.clone(),
+                tag: Some(ty),
+                doc: f.doc.clone(),
+                children: kids,
+            })
+            .root;
+        }
+    };
+    cont_form_field(ContFormFieldArgs {
+        name: f.name.clone(),
+        doc: f.doc.clone(),
+        control,
+        path: path.to_string(),
+    })
+    .root
+}
+
+// ---- MCP install ----------------------------------------------------------------------------------
+
+fn view_mcp() -> El {
+    let default_url = format!(
+        "{}mcp",
+        js::href_base()
+            .rsplit_once('/')
+            .map(|(a, _)| format!("{a}/"))
+            .unwrap_or_default()
+    );
+    let url = input_text(InputTextArgs {
+        kind: "url".into(),
+        placeholder: None,
+        value: Some(default_url),
+        size: 60.0,
+    })
+    .root;
+    let links = par(vec![]);
+    let config = leaf_pre(LeafPreArgs {
+        text: String::new(),
+    })
+    .root;
+    let render: Rc<dyn Fn()> = {
+        let (url, links, config) = (url.clone(), links.clone(), config.clone());
+        Rc::new(move || {
+            let u = js::input_value(&url).trim().to_string();
+            let vscode = format!(
+                "vscode:mcp/install?{}",
+                js_sys::encode_uri_component(
+                    &serde_json::json!({"name": "horei", "type": "http", "url": u}).to_string()
+                )
+            );
+            let cursor = format!(
+                "cursor://anysphere.cursor-deeplink/mcp/install?name=horei&config={}",
+                js::window()
+                    .btoa(&serde_json::json!({"url": u}).to_string())
+                    .unwrap_or_default()
+            );
+            let claude_code = format!("claude mcp add --transport http horei {u}");
+            links.set_inner_html("");
+            for el in [
+                leaf_action_link(LeafActionLinkArgs {
+                    text: "VS Code".into(),
+                    href: vscode,
+                })
+                .root,
+                text(" "),
+                leaf_action_link(LeafActionLinkArgs {
+                    text: "Cursor".into(),
+                    href: cursor,
+                })
+                .root,
+                text(" "),
+                code(&claude_code),
+            ] {
+                links.append_child(&el).unwrap();
+            }
+            config.set_text_content(Some(
+                &serde_json::to_string_pretty(
+                    &serde_json::json!({"mcpServers": {"horei": {"type": "http", "url": u}}}),
+                )
+                .unwrap(),
+            ));
+        })
+    };
+    {
+        let render = render.clone();
+        js::on(&url, "input", move |_| render());
+    }
+    render();
+    let local = serde_json::to_string_pretty(&serde_json::json!({"mcpServers": {"horei": {"command": "horei-server", "args": ["--data", "/path/to/site/data", "mcp-stdio"]}}})).unwrap();
+    stack(vec![
+        page_title(PageTitleArgs { title: t("mcp"), subtitle: None }).root,
+        par(vec![text(&t("mcpIntro"))]),
+        section(&t("mcpHosted"), stack(vec![par(vec![leaf_labelled(LeafLabelledArgs { label: t("mcpUrl"), control: url }).root]), links, note(&t("mcpClaudeDesktop")), note(&t("mcpOther")), config])),
+        section(&t("mcpLocal"), stack(vec![note(&t("mcpLocalIntro")), leaf_pre(LeafPreArgs { text: "nix build .#horei   # or: cargo build -p horei-server\ncargo run -p horei -- site    # writes site/data\nhorei-server --data site/data mcp-stdio".into() }).root, leaf_pre(LeafPreArgs { text: local }).root])),
+    ])
+}
+
+// ---- assistant --------------------------------------------------------------------------------------
+
+/// Tools the browser assistant can call, implemented over the loaded data.
+fn tool_call(d: &Data, name: &str, input: &Json) -> Result<Json, String> {
+    let prov = |x: &horei_api::DeclExport| {
+        x.provision
+            .as_ref()
+            .map(|p| serde_json::json!({"law_id": p.instrument.law_id, "path": p.path()}))
+    };
+    let laws = d.laws.borrow();
+    match name {
+        "list_laws" => Ok(d.index.get("instruments").cloned().unwrap_or(Json::Null)),
+        "list_rules" => Ok(Json::Array(
+            d.export.decls.iter().filter(|x| matches!(x.ir, Some(Decl::Function { .. }))).map(|x| serde_json::json!({"name": x.name, "provision": prov(x), "term": x.term, "doc": x.doc})).collect(),
+        )),
+        "search" => {
+            let q = input.get("query").and_then(|q| q.as_str()).unwrap_or("").to_lowercase();
+            let limit = input.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
+            let mut hits = Vec::new();
+            if q.trim().is_empty() {
+                return Ok(Json::Array(hits));
+            }
+            for x in &d.export.decls {
+                let mut fields = vec![x.name.clone()];
+                if let Some(term) = &x.term {
+                    fields.push(term.source.clone());
+                    fields.extend(term.translations.iter().map(|(_, s)| s.clone()));
+                }
+                if let Some(doc) = &x.doc {
+                    fields.push(doc.clone());
+                }
+                if let Some(f) = fields.iter().find(|f| f.to_lowercase().contains(&q)) {
+                    hits.push(serde_json::json!({"kind": "declaration", "name": x.name, "provision": prov(x), "snippet": f}));
+                }
+            }
+            fn walk(n: &Json, law_id: &str, q: &str, hits: &mut Vec<Json>, limit: usize) {
+                if hits.len() >= limit {
+                    return;
+                }
+                for k in ["title", "caption", "text"] {
+                    if let Some(s) = n.get(k).and_then(|v| v.as_str()) {
+                        if s.to_lowercase().contains(q) {
+                            if let Some(p) = n.get("path").and_then(|p| p.as_str()) {
+                                hits.push(serde_json::json!({"kind": "provision", "law_id": law_id, "path": p, "snippet": s, "status": n.get("status"), "decls": n.get("decls"), "link": format!("#/law/{law_id}/{p}")}));
+                            }
+                            break;
+                        }
+                    }
+                }
+                for c in children(n) {
+                    walk(c, law_id, q, hits, limit);
+                }
+            }
+            for (id, l) in laws.iter() {
+                walk(&l["root"], id, &q, &mut hits, limit);
+            }
+            hits.truncate(limit);
+            Ok(Json::Array(hits))
+        }
+        "get_provision" => {
+            let law_id = input.get("law_id").and_then(|q| q.as_str()).unwrap_or("");
+            let path = input.get("path").and_then(|q| q.as_str()).unwrap_or("");
+            let depth = input.get("depth").and_then(|l| l.as_u64()).unwrap_or(2) as usize;
+            let law = laws.get(law_id).ok_or_else(|| format!("unknown law {law_id}; see list_laws"))?;
+            let node = find(&law["root"], path).ok_or_else(|| format!("no element {path} in {law_id}"))?;
+            fn trim(n: &Json, depth: usize) -> Json {
+                let mut o = n.clone();
+                if let Some(obj) = o.as_object_mut() {
+                    if depth == 0 {
+                        obj.remove("children");
+                    } else if let Some(cs) = obj.get("children").and_then(|c| c.as_array()).cloned() {
+                        obj.insert("children".into(), Json::Array(cs.iter().map(|c| trim(c, depth - 1)).collect()));
+                    }
+                }
+                o
+            }
+            let declarations: Vec<Json> = d
+                .export
+                .decls
+                .iter()
+                .filter(|x| x.provision.as_ref().map(|p| p.instrument.law_id == law_id && p.path() == path).unwrap_or(false))
+                .map(|x| serde_json::json!({"name": x.name, "kind": x.kind, "term": x.term, "doc": x.doc, "evaluable": matches!(x.ir, Some(Decl::Function{..}))}))
+                .collect();
+            Ok(serde_json::json!({"law_id": law_id, "title": law["title"], "revision_id": law["revision_id"], "element": trim(node, depth), "declarations": declarations, "link": format!("#/law/{law_id}/{path}")}))
+        }
+        "get_declaration" => {
+            let name = input.get("name").and_then(|q| q.as_str()).unwrap_or("");
+            let x = d.decl(name).ok_or_else(|| format!("unknown declaration {name}; use search"))?;
+            let mut v = serde_json::to_value(x).map_err(|e| e.to_string())?;
+            v["usedBy"] = serde_json::json!(d.used_by.get(name).cloned().unwrap_or_default());
+            v["citation"] = prov(x).unwrap_or(Json::Null);
+            v["link"] = Json::String(decl_href(name));
+            Ok(v)
+        }
+        "get_form" => {
+            let rule = input.get("rule").and_then(|q| q.as_str()).unwrap_or("");
+            Interpreter::new(&d.export).form(rule).map(|f| serde_json::json!(f)).map_err(|e| e.to_string())
+        }
+        "evaluate" => {
+            let rule = input.get("rule").and_then(|q| q.as_str()).unwrap_or("");
+            let inputs: BTreeMap<String, Value> = serde_json::from_value(input.get("inputs").cloned().unwrap_or(serde_json::json!({}))).map_err(|e| format!("inputs: {e}"))?;
+            Interpreter::new(&d.export).evaluate(rule, &inputs).map(|r| serde_json::json!(r)).map_err(|e| e.to_string())
+        }
+        _ => Err(format!("unknown tool {name}")),
+    }
+}
+
+fn view_ai(d: &Rc<Data>) -> El {
+    let key = input_text(InputTextArgs {
+        kind: "password".into(),
+        placeholder: Some("sk-ant-…".into()),
+        value: js::session_get("anthropic-key"),
+        size: 40.0,
+    })
+    .root;
+    let models = [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5-1",
+    ];
+    let model = input_select(InputSelectArgs {
+        values: models.iter().map(|m| m.to_string()).collect(),
+        labels: models.iter().map(|m| m.to_string()).collect(),
+        unknown_label: None,
+    })
+    .root;
+    if let Some(m) = js::session_get("anthropic-model") {
+        js::set_input_value(&model, &m);
+    }
+    let log = stack(vec![]);
+    js::set_class(&log, &class_chat_log(ClassChatLogArgs {}).value, true);
+    let input = input_text_area(InputTextAreaArgs {
+        placeholder: t("aiPlaceholder"),
+        rows: 3.0,
+    })
+    .root;
+    let send = input_button(InputButtonArgs {
+        text: t("send"),
+        primary: true,
+    })
+    .root;
+    let status = text("");
+    let chat = cont_chat(ContChatArgs {
+        controls: vec![
+            leaf_labelled(LeafLabelledArgs {
+                label: "API key".into(),
+                control: key.clone(),
+            })
+            .root,
+            leaf_labelled(LeafLabelledArgs {
+                label: "model".into(),
+                control: model.clone(),
+            })
+            .root,
+        ],
+        log: log.clone(),
+        input: input.clone(),
+        send: send.clone(),
+        status: status.clone(),
+    })
+    .root;
+
+    // Hand the UI and the tools to ai.js, which owns the SDK call.
+    let laws_titles: Vec<String> = d
+        .instruments()
+        .iter()
+        .map(|i| {
+            format!(
+                "{} (law_id {}, revision {})",
+                i["title"].as_str().unwrap_or(""),
+                i["law_id"].as_str().unwrap_or(""),
+                i["revision_id"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    let system = format!(
+        "You are the assistant of a Japanese-law explorer whose statutes are encoded in Lean 4, one definition per provision. Laws loaded: {}.\n\
+Answer from the tools, not from memory: search or get_provision for statute text, get_declaration for the Lean, get_form then evaluate to decide a rule on given facts. Every legal statement must cite law_id and path and give the link as \"#/law/<law_id>/<path>\"; declarations link as \"#/decl/<name>\". When evaluate returns \"needed\", ask the user for exactly those inputs. Say when something is not encoded yet rather than guessing. Reply in the user's language; keep Japanese statutory terms in Japanese with a gloss.",
+        laws_titles.join("; ")
+    );
+    let d2 = d.clone();
+    let call_tool = Closure::<dyn FnMut(String, String) -> Result<String, JsValue>>::new(
+        move |name: String, input: String| {
+            let input: Json =
+                serde_json::from_str(&input).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            tool_call(&d2, &name, &input)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from_str(&e))
+        },
+    );
+    let make_message =
+        Closure::<dyn FnMut(String, String) -> El>::new(|role: String, body_text: String| {
+            let body = text(&body_text);
+            leaf_chat_message(LeafChatMessageArgs {
+                who: if role == "user" {
+                    t("you")
+                } else {
+                    "Claude".into()
+                },
+                role,
+                body,
+            })
+            .root
+        });
+    let make_tool_note = Closure::<dyn FnMut(String) -> El>::new(|s: String| {
+        leaf_chat_tool_note(LeafChatToolNoteArgs { text: s }).root
+    });
+    let make_link = Closure::<dyn FnMut(String) -> El>::new(|href: String| link(&href, &href));
+    let opts = js_sys::Object::new();
+    for (k, v) in [
+        ("key", JsValue::from(&key)),
+        ("model", JsValue::from(&model)),
+        ("log", JsValue::from(&log)),
+        ("input", JsValue::from(&input)),
+        ("send", JsValue::from(&send)),
+        ("status", JsValue::from(&status)),
+    ] {
+        js::js_set(&opts, k, v);
+    }
+    js::js_set(&opts, "system", JsValue::from_str(&system));
+    js::js_set(&opts, "tools", JsValue::from_str(TOOL_DEFS));
+    js::js_set(&opts, "callTool", call_tool.as_ref().clone());
+    js::js_set(&opts, "makeMessage", make_message.as_ref().clone());
+    js::js_set(&opts, "makeToolNote", make_tool_note.as_ref().clone());
+    js::js_set(&opts, "makeLink", make_link.as_ref().clone());
+    js::js_set(&opts, "noKeyMessage", JsValue::from_str(&t("aiNoKey")));
+    call_tool.forget();
+    make_message.forget();
+    make_tool_note.forget();
+    make_link.forget();
+    let ai = js::js_get(&js::window(), "horeiAi");
+    if let Ok(start) = js::js_get(&ai, "start").dyn_into::<js_sys::Function>() {
+        let _ = start.call1(&ai, &opts);
+    } else {
+        status.set_text_content(Some("ai.js not loaded"));
+    }
+    stack(vec![
+        page_title(PageTitleArgs {
+            title: t("ai"),
+            subtitle: None,
+        })
+        .root,
+        note(&t("aiIntro")),
+        chat,
+    ])
+}
+
+const TOOL_DEFS: &str = r#"[
+ {"name":"list_laws","description":"Laws in the corpus with e-Gov IDs, pinned revision and how many elements are encoded.","input_schema":{"type":"object","properties":{}}},
+ {"name":"list_rules","description":"Rules that can be evaluated: name, provision cited, term and translations.","input_schema":{"type":"object","properties":{}}},
+ {"name":"search","description":"Search statute text (titles, captions, sentences) and declarations (names, terms, translations, docstrings). Returns provisions with citation paths and declarations with names.","input_schema":{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer","default":20}}}},
+ {"name":"get_provision","description":"One element of a law by citation path (e.g. law_id 356AC0000000059, path 52_61_5/1/1/3): its text, children, and the declarations that encode it.","input_schema":{"type":"object","required":["law_id","path"],"properties":{"law_id":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer","default":2}}}},
+ {"name":"get_declaration","description":"A Lean declaration by full name: citation, term, docstring, Lean source, IR, dependencies and the declarations using it.","input_schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}},
+ {"name":"get_form","description":"The inputs a rule needs, as a tree of typed fields with docstrings.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"}}}},
+ {"name":"evaluate","description":"Evaluate a rule. Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":5}, {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, {\"ctor\":{\"ty\":T,\"name\":N}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Omit a parameter or field, or pass \"unknown\", for inputs you do not know; the result then lists the inputs that still matter under \"needed\" instead of a value.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"},"inputs":{"type":"object","additionalProperties":true}}}}
+]"#;

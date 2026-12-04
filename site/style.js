@@ -1,0 +1,355 @@
+/// <reference path="style_export.d.ts" />
+// Presentation layer: every visual component the explorer uses, with its CSS
+// defined next to it. The Rust application (crates/explorer) calls these
+// through window.horeiPresentation and only ever wires behaviour onto the
+// elements they return. index_test.html renders them with mock data.
+//
+// Conventions: cont* lays out children, leaf* shows one thing, input* collects
+// input, page* frames a screen, class* exposes a state class name.
+{
+  // ---- plumbing ------------------------------------------------------------
+
+  const globalStyle = new CSSStyleSheet();
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, globalStyle];
+  const seen = new Set();
+
+  /** A stable, readable identifier derived from a label. */
+  const uniq = (label) => `h_${label.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+  /** Insert rules `.id<suffix> { ... }`; each value is a function receiving the rule's style. */
+  const ss = (id, rules) => {
+    if (seen.has(id)) return id;
+    seen.add(id);
+    for (const [suffix, fn] of Object.entries(rules)) {
+      const sel = suffix.startsWith("@") ? null : `.${id}${suffix}`;
+      if (sel) {
+        const i = globalStyle.insertRule(`${sel}{}`, globalStyle.cssRules.length);
+        fn(/** @type {CSSStyleRule} */ (globalStyle.cssRules[i]).style);
+      } else {
+        // "@media (...)": nested rule for the same class
+        const i = globalStyle.insertRule(`${suffix}{.${id}{}}`, globalStyle.cssRules.length);
+        fn(/** @type {CSSStyleRule} */ (/** @type {CSSMediaRule} */ (globalStyle.cssRules[i]).cssRules[0]).style);
+      }
+    }
+    return id;
+  };
+
+  /** A CSS variable on :root, returned as var(--id). */
+  const v = (id, value) => {
+    globalStyle.insertRule(`:root{--${id}:${value}}`, globalStyle.cssRules.length);
+    return `var(--${id})`;
+  };
+  /** A CSS variable with light and dark values. */
+  const vs = (id, light, dark) => {
+    globalStyle.insertRule(`@media (prefers-color-scheme: light){:root{--${id}:${light}}}`, globalStyle.cssRules.length);
+    globalStyle.insertRule(`@media not (prefers-color-scheme: light){:root{--${id}:${dark}}}`, globalStyle.cssRules.length);
+    return `var(--${id})`;
+  };
+
+  /**
+   * Create an element with properties, styles and children.
+   * @param {string} tag
+   * @param {Record<string, any>} [props]
+   * @param {{ styles_?: string[], children_?: (Node | string | null | undefined)[] }} [opts]
+   * @returns {HTMLElement}
+   */
+  const e = (tag, props = {}, { styles_ = [], children_ = [] } = {}) => {
+    const el = document.createElement(tag);
+    for (const [k, val] of Object.entries(props)) {
+      if (val === undefined || val === null) continue;
+      if (k === "className") el.className = val;
+      else if (k in el) el[k] = val;
+      else el.setAttribute(k, val);
+    }
+    for (const s of styles_) el.classList.add(s);
+    for (const c of children_) if (c) el.append(c);
+    return el;
+  };
+  /** @param {string} tag @param {Record<string, any>} [attrs] @param {(Node | string)[]} [children] */
+  const svg = (tag, attrs = {}, children = []) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, String(val));
+    for (const c of children) el.append(c);
+    return el;
+  };
+
+  // ---- tokens --------------------------------------------------------------
+
+  const varCFg = vs(uniq("c_fg"), "#1b1b1b", "#e8e8e8");
+  const varCBg = vs(uniq("c_bg"), "#ffffff", "#141414");
+  const varCMuted = vs(uniq("c_muted"), "#6a6a6a", "#9a9a9a");
+  const varCLine = vs(uniq("c_line"), "#e2e2e2", "#333333");
+  const varCAccent = vs(uniq("c_accent"), "#2456a4", "#8ab4f8");
+  const varCSurface = vs(uniq("c_surface"), "rgba(127,127,127,.08)", "rgba(127,127,127,.14)");
+  const varCCited = v(uniq("c_cited"), "#2e7d32");
+  const varCCovered = v(uniq("c_covered"), "#7cb342");
+  const varCPartial = v(uniq("c_partial"), "#f9a825");
+  const varCNone = vs(uniq("c_none"), "#c8c8c8", "#444444");
+  const varCTrue = vs(uniq("c_true"), "#e6f4ea", "#1e3a24");
+  const varCFalse = vs(uniq("c_false"), "#fdecea", "#4a1f1b");
+  const varCNeeded = vs(uniq("c_needed"), "#fff3cd", "#4a3f1a");
+  const varFBody = v(uniq("f_body"), 'system-ui, "Hiragino Sans", "Noto Sans CJK JP", "Yu Gothic", sans-serif');
+  const varFMono = v(uniq("f_mono"), 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace');
+  const pXS = "0.15rem", pS = "0.35rem", pM = "0.75rem", pL = "1.25rem";
+  const radius = "4px";
+  const statusColor = { cited: varCCited, covered: varCCovered, partial: varCPartial, none: varCNone };
+
+  // Base document styles (one rule set, applied to body by pageMain).
+  const classBody = ss(uniq("body"), {
+    "": (s) => { s.margin = "0"; s.color = varCFg; s.background = varCBg; s.fontFamily = varFBody; s.lineHeight = "1.6"; },
+    " a": (s) => { s.color = varCAccent; },
+    " code": (s) => { s.fontFamily = varFMono; s.fontSize = ".92em"; },
+    " h1": (s) => { s.fontSize = "1.5rem"; s.margin = `${pM} 0`; },
+    " h2": (s) => { s.fontSize = "1.2rem"; s.marginTop = "2rem"; },
+    " h3": (s) => { s.fontSize = "1.05rem"; s.margin = `0 0 ${pS} 0`; },
+    " button, & input, & select, & textarea": (s) => { s.font = "inherit"; },
+  });
+
+  /** @type {Presentation} */
+  const presentation = /** @type {any} */ ({});
+
+  // ---- page frame ----------------------------------------------------------
+
+  presentation.pageMain = (args) => {
+    document.body.classList.add(classBody);
+    const header = e("header", {}, {
+      styles_: [ss(uniq("page_header"), {
+        "": (s) => { s.display = "flex"; s.gap = pL; s.alignItems = "baseline"; s.padding = `${pS} ${pM}`; s.borderBottom = `1px solid ${varCLine}`; },
+        " nav a": (s) => { s.marginRight = pS; },
+        " nav span": (s) => { s.marginRight = pS; },
+      })],
+      children_: [e("nav", {}, { children_: args.crumbs.flatMap((c, i) => (i ? [e("span", { textContent: "›" }, { styles_: [classMuted] }), c] : [c])) }),
+        e("span", {}, { styles_: [classMuted, ss(uniq("page_status"), { "": (s) => { s.marginLeft = "auto"; s.fontSize = ".85rem"; } })], children_: [args.status] })],
+    });
+    const main = e("main", {}, {
+      styles_: [ss(uniq("page_main"), { "": (s) => { s.maxWidth = "64rem"; s.margin = "0 auto"; s.padding = pM; } })],
+      children_: [args.body],
+    });
+    const footer = e("footer", {}, {
+      styles_: [ss(uniq("page_footer"), { "": (s) => { s.display = "flex"; s.gap = pL; s.padding = `${pS} ${pM}`; s.borderTop = `1px solid ${varCLine}`; s.fontSize = ".85rem"; s.marginTop = "2rem"; } }), classMuted],
+      children_: [e("span", { textContent: args.footer }), e("a", { href: args.footerLinkHref, textContent: args.footerLinkText })],
+    });
+    return { root: e("div", {}, { children_: [header, main, footer] }) };
+  };
+
+  presentation.pageTitle = (args) => ({
+    root: e("div", {}, { children_: [e("h1", { textContent: args.title }), args.subtitle ? e("p", {}, { styles_: [classMuted], children_: [args.subtitle] }) : null] }),
+  });
+
+  presentation.contSection = (args) => ({ root: e("section", {}, { children_: [e("h2", { textContent: args.title }), args.body] }) });
+  presentation.contPar = (args) => ({ root: e("p", {}, { children_: args.children }) });
+  presentation.contInline = (args) => ({ root: e("span", {}, { children_: args.children }) });
+  presentation.contControlGroup = (args) => ({ root: e("div", {}, { styles_: [ss(uniq("control_group"), { "": (s) => { s.display = "flex"; s.flexDirection = "column"; s.gap = pXS; s.alignItems = "flex-start"; } })], children_: args.children }) });
+  presentation.contStack = (args) => ({ root: e("div", {}, { styles_: [ss(uniq("stack"), { "": (s) => { s.display = "flex"; s.flexDirection = "column"; s.gap = pS; } })], children_: args.children }) });
+
+  // ---- text and links -----------------------------------------------------
+
+  const classMuted = ss(uniq("muted"), { "": (s) => { s.color = varCMuted; } });
+  presentation.leafText = (args) => ({ root: e("span", { textContent: args.text }) });
+  presentation.leafNote = (args) => ({ root: e("p", { textContent: args.text }, { styles_: [classMuted] }) });
+  presentation.leafLink = (args) => ({ root: e("a", { href: args.href, textContent: args.text, title: args.title }) });
+  // A reference from statute text to a definition: underlined dotted so it reads as the statute's own words.
+  presentation.leafTermLink = (args) => ({
+    root: e("a", { href: args.href, textContent: args.text, title: args.title }, {
+      styles_: [ss(uniq("term_link"), { "": (s) => { s.textDecoration = "underline dotted"; s.color = "inherit"; }, ":hover": (s) => { s.color = varCAccent; } })],
+    }),
+  });
+  presentation.leafAnchor = (args) => ({
+    root: e("a", { href: args.href, textContent: "§" }, { styles_: [ss(uniq("anchor"), { "": (s) => { s.color = varCMuted; s.textDecoration = "none"; s.marginLeft = pS; s.fontSize = ".8rem"; } })] }),
+  });
+  const classPill = ss(uniq("pill"), {
+    "": (s) => { s.display = "inline-block"; s.fontSize = ".75rem"; s.padding = `0 ${pS}`; s.borderRadius = radius; s.background = varCSurface; s.marginRight = pXS; s.lineHeight = "1.5"; s.verticalAlign = "middle"; },
+  });
+  presentation.leafPill = (args) => ({ root: e("span", { textContent: args.text, title: args.title }, { styles_: [classPill] }) });
+  presentation.leafPillLink = (args) => ({
+    root: e("a", { href: args.href, textContent: args.text }, { styles_: [classPill, ss(uniq("pill_link"), { "": (s) => { s.textDecoration = "none"; s.border = `1px solid ${varCLine}`; }, ":hover": (s) => { s.borderColor = varCAccent; } })] }),
+  });
+  presentation.leafCodeInline = (args) => ({ root: e("code", { textContent: args.text }) });
+  const classPre = ss(uniq("pre"), { "": (s) => { s.background = varCSurface; s.padding = pM; s.overflowX = "auto"; s.borderRadius = radius; s.fontFamily = varFMono; s.fontSize = ".92em"; s.whiteSpace = "pre"; } });
+  presentation.leafCodeBlock = (args) => ({ root: e("pre", {}, { styles_: [classPre], children_: args.children }) });
+  presentation.leafPre = (args) => ({ root: e("pre", { textContent: args.text }, { styles_: [classPre] }) });
+
+  // ---- buttons -------------------------------------------------------------
+
+  const classButton = ss(uniq("button"), {
+    "": (s) => { s.fontSize = ".85rem"; s.padding = `${pXS} ${pM}`; s.border = `1px solid ${varCLine}`; s.borderRadius = radius; s.background = "transparent"; s.color = varCFg; s.cursor = "pointer"; s.whiteSpace = "nowrap"; s.textDecoration = "none"; s.display = "inline-block"; s.lineHeight = "1.6"; },
+    ":hover": (s) => { s.borderColor = varCAccent; },
+    ":disabled": (s) => { s.opacity = ".5"; s.cursor = "default"; },
+  });
+  const classButtonPrimary = ss(uniq("button_primary"), { "": (s) => { s.borderColor = varCAccent; s.color = varCAccent; } });
+  presentation.inputButton = (args) => ({ root: e("button", { type: "button", textContent: args.text }, { styles_: [classButton, ...(args.primary ? [classButtonPrimary] : [])] }) });
+  // A navigational call to action (opens a form, installs a connector): looks like a button, is a link.
+  presentation.leafActionLink = (args) => ({ root: e("a", { href: args.href, textContent: args.text }, { styles_: [classButton, classButtonPrimary] }) });
+  // The per-element toggle that reveals the Lean behind a provision, or says there is none yet.
+  presentation.inputProvisionButton = (args) => {
+    const label = { cited: `${args.labelLean} ${args.count}`, covered: `${args.labelLean} ↑`, partial: `${args.labelLean} ↓` }[args.status] || args.labelUnencoded;
+    const color = { cited: varCCited, covered: varCCovered, partial: varCPartial }[args.status];
+    const root = e("button", { type: "button", textContent: label, title: args.path }, {
+      styles_: [classButton, ss(uniq("provision_button"), { "": (s) => { s.fontSize = ".75rem"; s.padding = `0 ${pS}`; } }),
+        ...(color ? [] : [ss(uniq("provision_button_unencoded"), { "": (s) => { s.color = varCMuted; s.borderStyle = "dashed"; } })])],
+    });
+    if (color) { root.style.borderColor = color; root.style.color = color; }
+    return { root };
+  };
+
+  // ---- data display -------------------------------------------------------
+
+  presentation.leafCoverageBar = (args) => {
+    const total = args.cited + args.covered + args.partial + args.none || 1;
+    const seg = (n, color) => Object.assign(e("span"), { style: `display:block;height:100%;width:${(100 * n) / total}%;background:${color}` });
+    return {
+      root: e("span", { title: args.title }, {
+        styles_: [ss(uniq("bar"), { "": (s) => { s.display = "inline-flex"; s.width = "12rem"; s.height = ".6rem"; s.borderRadius = "3px"; s.overflow = "hidden"; s.verticalAlign = "middle"; s.background = varCNone; } })],
+        children_: [seg(args.cited, varCCited), seg(args.covered, varCCovered), seg(args.partial, varCPartial)],
+      }),
+    };
+  };
+  presentation.leafStatusDot = (args) => ({
+    root: Object.assign(e("span", {}, { styles_: [ss(uniq("dot"), { "": (s) => { s.display = "inline-block"; s.width = ".6rem"; s.height = ".6rem"; s.borderRadius = "50%"; s.marginRight = pS; s.verticalAlign = "middle"; } })] }),
+      { style: `background:${statusColor[args.status] || varCNone}` }),
+  });
+  presentation.contTable = (args) => ({
+    root: e("table", {}, {
+      styles_: [ss(uniq("table"), { "": (s) => { s.borderCollapse = "collapse"; }, " td, & th": (s) => { s.padding = `${pXS} ${pM}`; s.borderBottom = `1px solid ${varCLine}`; s.textAlign = "left"; s.verticalAlign = "baseline"; } })],
+      children_: [
+        e("thead", {}, { children_: [e("tr", {}, { children_: args.headers.map((h) => e("th", { textContent: h })) })] }),
+        e("tbody", {}, { children_: args.rows.map((r) => e("tr", {}, { children_: r.map((c) => e("td", {}, { children_: [c] })) })) }),
+      ],
+    }),
+  });
+  presentation.contMetaGrid = (args) => ({
+    root: e("div", {}, {
+      styles_: [ss(uniq("meta_grid"), { "": (s) => { s.display = "grid"; s.gridTemplateColumns = "max-content 1fr"; s.gap = `${pXS} ${pL}`; } })],
+      children_: args.labels.flatMap((l, i) => [e("span", { textContent: l }, { styles_: [classMuted] }), e("span", {}, { children_: [args.values[i]] })]),
+    }),
+  });
+  presentation.contLinkList = (args) => ({
+    root: e("ul", {}, {
+      children_: args.hrefs.map((h, i) => e("li", {}, {
+        children_: [e("a", { href: h, textContent: args.texts[i] }),
+          args.notes[i] ? e("span", { textContent: ` — ${args.notes[i]}` }, { styles_: [classMuted] }) : null,
+          args.pillTexts[i] ? presentation.leafPillLink({ text: args.pillTexts[i], href: args.pillHrefs[i] }).root : null],
+      })),
+    }),
+  });
+
+  // ---- statute --------------------------------------------------------------
+
+  presentation.contTocRoot = (args) => ({
+    root: e("ul", {}, { styles_: [ss(uniq("toc"), { "": (s) => { s.listStyle = "none"; s.paddingLeft = "0"; }, " ul": (s) => { s.listStyle = "none"; s.paddingLeft = pL; } })], children_: args.children }),
+  });
+  presentation.contTocNode = (args) => ({
+    root: e("li", {}, {
+      children_: [args.container ? e("span", {}, { styles_: [ss(uniq("toc_container"), { "": (s) => { s.fontWeight = "600"; } })], children_: [args.label] }) : args.label,
+        args.children.length ? e("ul", {}, { children_: args.children }) : null],
+    }),
+  });
+  const classElem = ss(uniq("elem"), { "": (s) => { s.margin = `${pS} 0`; s.paddingLeft = pM; s.borderLeft = `2px solid ${varCLine}`; } });
+  presentation.contStatuteElement = (args) => {
+    const head = e("div", {}, {
+      styles_: [ss(uniq("elem_head"), { "": (s) => { s.display = "flex"; s.gap = pS; s.alignItems = "baseline"; s.flexWrap = "wrap"; } })],
+      children_: [args.button, args.title ? e("span", { textContent: args.title }, { styles_: [ss(uniq("elem_title"), { "": (s) => { s.fontWeight = "600"; s.whiteSpace = "nowrap"; } })] }) : null,
+        args.text ? e("span", {}, { styles_: [ss(uniq("elem_text"), { "": (s) => { s.flex = "1 1 20rem"; } })], children_: [args.text] }) : null, args.anchor],
+    });
+    const root = e("div", { id: args.id }, { styles_: [classElem], children_: [head, args.panel, ...args.children] });
+    if (statusColor[args.status] && args.status !== "none") root.style.borderLeftColor = statusColor[args.status];
+    return { root };
+  };
+  presentation.contLeanPanel = () => ({ root: e("div", {}, { styles_: [ss(uniq("lean_panel"), { "": (s) => { s.margin = `${pS} 0 ${pM} 0`; } }), classHidden] }) });
+  presentation.contDeclCard = (args) => ({
+    root: e("div", {}, {
+      styles_: [ss(uniq("decl_card"), { "": (s) => { s.marginBottom = pM; }, " pre": (s) => { s.marginTop = pXS; } })],
+      children_: [e("div", {}, { styles_: [ss(uniq("decl_head"), { "": (s) => { s.fontSize = ".9rem"; s.display = "flex"; s.gap = pS; s.alignItems = "baseline"; s.flexWrap = "wrap"; } })], children_: args.header }), args.body],
+    }),
+  });
+
+  // ---- graph -----------------------------------------------------------------
+
+  presentation.leafDepGraph = (args) => {
+    const rows = Math.max(args.depLabels.length, args.usedLabels.length, 1);
+    const w = 900, rowH = 26, h = Math.max(rows * rowH + 20, 60), colW = 300;
+    const root = svg("svg", { viewBox: `0 0 ${w} ${h}`, class: ss(uniq("graph"), {
+      "": (s) => { s.width = "100%"; s.height = "auto"; },
+      " text": (s) => { s.fontSize = "11px"; s.fill = varCFg; },
+      " line": (s) => { s.stroke = varCMuted; s.strokeWidth = "1"; },
+      " rect": (s) => { s.fill = varCBg; s.stroke = varCLine; },
+      " .center rect": (s) => { s.stroke = varCAccent; s.strokeWidth = "2"; },
+    }) });
+    const box = (x, y, label, href, center) => {
+      const a = svg("a", { href }, [svg("rect", { x, y: y - 10, width: colW - 20, height: 20, rx: 3 }), svg("text", { x: x + 6, y: y + 4 }, [document.createTextNode(label.length > 34 ? label.slice(0, 33) + "…" : label)])]);
+      root.append(svg("g", { class: center ? "center" : "" }, [a]));
+    };
+    const cy = h / 2;
+    args.depLabels.forEach((d, i) => { const y = 20 + i * rowH; box(0, y, d, args.depHrefs[i]); root.append(svg("line", { x1: colW - 20, y1: y, x2: colW + 10, y2: cy })); });
+    box(colW + 10, cy, args.center, args.centerHref, true);
+    args.usedLabels.forEach((d, i) => { const y = 20 + i * rowH; root.append(svg("line", { x1: 2 * colW - 10, y1: cy, x2: 2 * colW + 20, y2: y })); box(2 * colW + 20, y, d, args.usedHrefs[i]); });
+    return { root: /** @type {any} */ (root) };
+  };
+
+  // ---- forms ------------------------------------------------------------------
+
+  const classNeeded = ss(uniq("needed"), { "": (s) => { s.background = varCNeeded; } });
+  const classHidden = ss(uniq("hidden"), { "": (s) => { s.display = "none"; } });
+  presentation.classNeeded = () => ({ value: classNeeded });
+  presentation.classHidden = () => ({ value: classHidden });
+  presentation.contFormField = (args) => ({
+    root: e("div", { "data-path": args.path }, {
+      styles_: [ss(uniq("field"), { "": (s) => { s.margin = `${pS} 0`; s.padding = `${pXS} ${pS}`; s.borderRadius = radius; }, " > label": (s) => { s.display = "block"; } })],
+      children_: [e("label", {}, { children_: [document.createTextNode(args.name), args.doc ? e("span", { textContent: args.doc }, { styles_: [classMuted, ss(uniq("field_doc"), { "": (s) => { s.display = "block"; s.fontSize = ".85rem"; } })] }) : null] }), args.control],
+    }),
+  });
+  const classControl = ss(uniq("control"), { "": (s) => { s.marginTop = pXS; s.padding = `${pXS} ${pS}`; s.border = `1px solid ${varCLine}`; s.borderRadius = radius; s.background = varCBg; s.color = varCFg; } });
+  presentation.inputSelect = (args) => ({
+    root: e("select", {}, {
+      styles_: [classControl],
+      children_: [...(args.unknownLabel !== undefined ? [e("option", { value: "", textContent: args.unknownLabel })] : []), ...args.values.map((val, i) => e("option", { value: val, textContent: args.labels[i] }))],
+    }),
+  });
+  presentation.inputText = (args) => ({ root: e("input", { type: args.kind, placeholder: args.placeholder, value: args.value ?? "", size: args.size || undefined, min: args.kind === "number" ? "0" : undefined, step: args.kind === "number" ? "1" : undefined }, { styles_: [classControl] }) });
+  presentation.inputTextArea = (args) => ({ root: e("textarea", { placeholder: args.placeholder, rows: args.rows }, { styles_: [classControl, ss(uniq("textarea"), { "": (s) => { s.width = "100%"; s.maxWidth = "48rem"; s.boxSizing = "border-box"; } })] }) });
+  presentation.contFieldset = (args) => ({
+    root: e("fieldset", {}, {
+      styles_: [ss(uniq("fieldset"), { "": (s) => { s.border = `1px solid ${varCLine}`; s.borderRadius = radius; s.margin = `${pS} 0`; s.padding = `${pS} ${pM}`; }, " > legend": (s) => { s.fontWeight = "600"; } })],
+      children_: [e("legend", {}, { children_: [document.createTextNode(args.legend + " "), args.tag ? e("span", { textContent: args.tag }, { styles_: [classMuted] }) : null] }),
+        args.doc ? e("div", { textContent: args.doc }, { styles_: [classMuted, ss(uniq("fieldset_doc"), { "": (s) => { s.fontSize = ".85rem"; } })] }) : null, ...args.children],
+    }),
+  });
+  presentation.contListEditor = (args) => {
+    const items = e("div", {}, { styles_: [ss(uniq("list_items"), { "": (s) => { s.marginLeft = pL; } })] });
+    const add = presentation.inputButton({ text: `+ ${args.addLabel}`, primary: false }).root;
+    return { root: e("div", {}, { children_: [items, add] }), items, add };
+  };
+  presentation.contListRow = (args) => {
+    const remove = presentation.inputButton({ text: `− ${args.removeLabel}`, primary: false }).root;
+    return { root: e("div", {}, { styles_: [ss(uniq("list_row"), { "": (s) => { s.display = "flex"; s.gap = pS; s.alignItems = "flex-start"; s.margin = `${pS} 0`; } })], children_: [remove, args.body] }), remove };
+  };
+  presentation.leafResultBox = (args) => ({
+    root: e("div", {}, {
+      styles_: [ss(uniq("result"), { "": (s) => { s.padding = pM; s.borderRadius = radius; s.margin = `${pM} 0`; s.border = `1px solid ${varCLine}`; } }),
+        args.state === "true" ? ss(uniq("result_true"), { "": (s) => { s.background = varCTrue; } }) : args.state === "false" ? ss(uniq("result_false"), { "": (s) => { s.background = varCFalse; } }) : ss(uniq("result_pending"), { "": (s) => { s.background = varCNeeded; } })],
+      children_: [e("h3", { textContent: args.title }), ...args.lines.map((l) => e("p", {}, { styles_: [classMuted, ss(uniq("result_line"), { "": (s) => { s.margin = `${pXS} 0`; } })], children_: [l] }))],
+    }),
+  });
+
+  // ---- chat -----------------------------------------------------------------------
+
+  presentation.leafLabelled = (args) => ({ root: e("label", {}, { styles_: [ss(uniq("labelled"), { "": (s) => { s.display = "inline-flex"; s.gap = pS; s.alignItems = "baseline"; s.marginRight = pL; } })], children_: [document.createTextNode(args.label), args.control] }) });
+  presentation.contChat = (args) => ({
+    root: e("div", {}, {
+      children_: [e("p", {}, { children_: args.controls }),
+        args.log, e("p", {}, { styles_: [ss(uniq("chat_send_row"), { "": (s) => { s.display = "flex"; s.gap = pS; s.alignItems = "flex-start"; s.flexWrap = "wrap"; } })], children_: [args.input, args.send, args.status] })],
+    }),
+  });
+  // The chat log is a contStack the app appends messages to; this class makes it scroll.
+  const classChatLog = ss(uniq("chat_log"), { "": (s) => { s.border = `1px solid ${varCLine}`; s.borderRadius = radius; s.padding = pS; s.minHeight = "8rem"; s.maxHeight = "60vh"; s.overflowY = "auto"; } });
+  presentation.classChatLog = () => ({ value: classChatLog });
+  presentation.leafChatMessage = (args) => ({
+    root: e("div", {}, {
+      styles_: [ss(uniq("msg"), { "": (s) => { s.margin = `${pS} 0`; }, " .body": (s) => { s.whiteSpace = "pre-wrap"; } }), args.role === "user" ? ss(uniq("msg_user"), { " .body": (s) => { s.color = varCAccent; } }) : ss(uniq("msg_assistant"), {})],
+      children_: [e("span", { textContent: args.who }, { styles_: [classMuted] }), Object.assign(args.body, { className: `${args.body.className} body` })],
+    }),
+  });
+  presentation.leafChatToolNote = (args) => ({ root: e("div", { textContent: args.text }, { styles_: [classMuted, ss(uniq("tool_note"), { "": (s) => { s.fontSize = ".8rem"; s.marginLeft = pL; } })] }) });
+
+  /** @type {any} */ (window).horeiPresentation = presentation;
+}
