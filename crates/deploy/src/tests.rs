@@ -22,6 +22,7 @@ fn cfg(archive: &str) -> Config {
         name: "horei".into(),
         image: ImageSource::Archive(archive.into()),
         max_instances: 3,
+        domain: None,
     }
 }
 
@@ -92,6 +93,9 @@ fn mock_registry(graph: &Graph) -> (Registry, Arc<Mutex<Vec<String>>>) {
                 "name",
                 json!("projects/proj/locations/asia-northeast1/repositories/horei"),
             );
+        }
+        if ty.ends_with("google_site_verification_token") {
+            extra.insert("token", json!("google-site-verification=abc"));
         }
         if ty == "horei:pushed_image" {
             extra.insert("tagged", json!("host/proj/horei/server:tag"));
@@ -165,6 +169,61 @@ async fn apis_repository_image_service_in_order_and_torn_down_in_reverse() {
     assert!(at(graph::id::service()) < at(graph::id::image()));
     assert!(at(graph::id::image()) < at(graph::id::repository()));
     assert!(at(graph::id::service()) < at(graph::id::run_account()));
+    assert!(state.nodes.is_empty());
+}
+
+#[tokio::test]
+async fn custom_domain_is_verified_before_mapping() {
+    let mut c = cfg("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-horei-image.tar.gz");
+    c.domain = Some(graph::Domain {
+        name: "hourei.example.com".into(),
+        zone: "zone".into(),
+        zone_project: "dns-proj".into(),
+    });
+    let graph = graph::graph(&c);
+    let (registry, log) = mock_registry(&graph);
+    let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &quiet())
+        .await
+        .into_parts();
+    result.unwrap();
+    let created = std::mem::take(&mut *log.lock().unwrap());
+    let at = |k: &str| {
+        position(
+            &created,
+            &format!("create {}", graph::id::domain().child(k)),
+        )
+    };
+    assert!(at("verification-token") < at("txt"));
+    assert!(at("txt") < at("verification"));
+    assert!(at("verification") < at("mapping"));
+    assert!(at("mapping") > position(&created, &format!("create {}", graph::id::service())));
+    let node = |k: &str| state.current(&graph::id::domain().child(k)).unwrap();
+    assert_eq!(node("txt").inputs["project"], json!("dns-proj"));
+    assert_eq!(node("txt").inputs["name"], json!("hourei.example.com."));
+    assert_eq!(
+        node("mapping").inputs["spec"][0]["route_name"],
+        json!("horei")
+    );
+    assert_eq!(node("a").inputs["rrdatas"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        node("txt").inputs["rrdatas"],
+        json!(["google-site-verification=abc"])
+    );
+    assert_eq!(created.len(), 7 + 6, "{created:?}");
+
+    let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &quiet())
+        .await
+        .into_parts();
+    result.unwrap();
+    let deleted = std::mem::take(&mut *log.lock().unwrap());
+    let at = |k: &str| {
+        position(
+            &deleted,
+            &format!("delete {}", graph::id::domain().child(k)),
+        )
+    };
+    assert!(at("mapping") < at("verification"));
+    assert!(at("verification") < at("txt"));
     assert!(state.nodes.is_empty());
 }
 

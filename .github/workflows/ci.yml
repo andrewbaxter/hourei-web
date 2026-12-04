@@ -21,6 +21,11 @@ env:
   HOREI_STATE_KEY: hourei/state
   GCP_WIF_PROVIDER: projects/458669694072/locations/global/workloadIdentityPools/github/providers/github
   GCP_SERVICE_ACCOUNT: hourei-ci@hourei-513313.iam.gserviceaccount.com
+  # Served at this domain too: the zone (in another project) is delegated
+  # from isandrew.com, and hourei-ci may edit its records.
+  HOREI_DOMAIN: hourei.isandrew.com
+  HOREI_DNS_ZONE: hourei-isandrew-com
+  HOREI_DNS_PROJECT: global-513313
 
 jobs:
   check:
@@ -88,6 +93,8 @@ jobs:
           workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
           service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
           token_format: access_token
+          # Site Verification (proving the domain for Cloud Run) has its own scope.
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification,https://www.googleapis.com/auth/userinfo.email
       - name: diff
         id: diff
         env:
@@ -156,6 +163,8 @@ jobs:
           workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
           service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
           token_format: access_token
+          # Site Verification (proving the domain for Cloud Run) has its own scope.
+          access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification,https://www.googleapis.com/auth/userinfo.email
       - name: apply
         env:
           GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}

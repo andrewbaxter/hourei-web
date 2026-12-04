@@ -40,6 +40,15 @@ struct Cli {
     /// Most Cloud Run instances to run at once (cost cap; idle is zero).
     #[arg(long, env = "HOREI_MAX_INSTANCES", default_value_t = 3)]
     max_instances: u32,
+    /// Also serve on this domain (the apex of its own Cloud DNS zone).
+    #[arg(long, env = "HOREI_DOMAIN", requires_all = ["dns_zone", "dns_project"])]
+    domain: Option<String>,
+    /// Cloud DNS managed zone holding `--domain`.
+    #[arg(long, env = "HOREI_DNS_ZONE")]
+    dns_zone: Option<String>,
+    /// Project of `--dns-zone`.
+    #[arg(long, env = "HOREI_DNS_PROJECT")]
+    dns_project: Option<String>,
     /// Service name (also the Artifact Registry repository).
     #[arg(long, env = "HOREI_SERVICE", default_value = "horei")]
     name: String,
@@ -159,6 +168,11 @@ async fn main() -> Result<()> {
         name: cli.name.clone(),
         image,
         max_instances: cli.max_instances,
+        domain: cli.domain.as_ref().map(|name| graph::Domain {
+            name: name.trim_end_matches('.').to_string(),
+            zone: cli.dns_zone.clone().unwrap_or_default(),
+            zone_project: cli.dns_project.clone().unwrap_or_default(),
+        }),
     };
 
     let store = match &cli.state_file {

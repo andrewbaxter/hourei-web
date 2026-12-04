@@ -10,7 +10,7 @@
 
 use crate::google::*;
 use crate::image::BuildPushedImage;
-use adastra::{EventRef, Field, Graph, Refs};
+use adastra::{EventRef, Field, Graph, NodeId, Refs};
 
 /// Image versions the registry keeps; older ones are pruned a day after upload.
 pub const KEEP_IMAGES: usize = 10;
@@ -27,7 +27,37 @@ pub struct Config {
     /// Upper bound on running instances, so a traffic spike or abuse cannot
     /// run up the bill; the service still scales to zero when idle.
     pub max_instances: u32,
+    /// Serve the service on a custom domain too.
+    pub domain: Option<Domain>,
 }
+
+/// A custom domain served by a Cloud Run domain mapping. The domain is the
+/// apex of its own Cloud DNS zone (delegated from the parent), possibly in
+/// another project, where the deploying account can edit records.
+#[derive(Clone, Debug)]
+pub struct Domain {
+    /// `hourei.isandrew.com`, no trailing dot.
+    pub name: String,
+    /// Cloud DNS managed zone name.
+    pub zone: String,
+    pub zone_project: String,
+}
+
+/// Google's front-end addresses that Cloud Run gives for domain mappings at a
+/// zone apex, where a CNAME (to `ghs.googlehosted.com`) cannot go. The front
+/// end routes by host name, so they serve any mapped domain.
+pub const FRONTEND_A: &[&str] = &[
+    "216.239.32.21",
+    "216.239.34.21",
+    "216.239.36.21",
+    "216.239.38.21",
+];
+pub const FRONTEND_AAAA: &[&str] = &[
+    "2001:4860:4802:32::15",
+    "2001:4860:4802:34::15",
+    "2001:4860:4802:36::15",
+    "2001:4860:4802:38::15",
+];
 
 #[derive(Clone, Debug)]
 pub enum ImageSource {
@@ -53,6 +83,9 @@ pub mod id {
     pub fn service() -> NodeId {
         NodeId::new("2d6a7b9e-2c0e-4a1f-8c8d-9b0e2f5a3c44")
     }
+    pub fn domain() -> NodeId {
+        NodeId::new("4f6a8c2e-0b1d-4e3f-a5c7-9d2b4f6e8a10")
+    }
     pub fn run_account() -> NodeId {
         NodeId::new("9c4e2b7a-1d3f-4e8a-b6c5-7f0a2d9e1b34")
     }
@@ -74,6 +107,13 @@ pub fn graph(cfg: &Config) -> Graph {
         .build()
         .set_project(cfg.project.as_str())
         .set_region(cfg.region.as_str())
+        // Site Verification needs its own scope (for credentials the provider
+        // mints itself; a given access token carries whatever it was issued with).
+        .set_scopes(Field::list([
+            "https://www.googleapis.com/auth/cloud-platform",
+            "https://www.googleapis.com/auth/siteverification",
+            "https://www.googleapis.com/auth/userinfo.email",
+        ]))
         .into();
     let mut graph = Graph::new();
 
@@ -175,7 +215,7 @@ pub fn graph(cfg: &Config) -> Graph {
     .after(EventRef::Node(iam_api.base().node.clone()))
     .add(&mut graph);
 
-    BuildGoogleCloudRunV2Service {
+    let service = BuildGoogleCloudRunV2Service {
         id: id::service(),
         descriptor: "Cloud Run service".into(),
         provider: provider.clone(),
@@ -208,6 +248,93 @@ pub fn graph(cfg: &Config) -> Graph {
     .after(EventRef::Node(run_api.base().node.clone()))
     .after(EventRef::Node(run_account.base().node.clone()))
     .add(&mut graph);
+
+    if let Some(d) = &cfg.domain {
+        let fqdn = format!("{}.", d.name);
+        let record = |graph: &mut Graph,
+                      key: &str,
+                      type_: &str,
+                      rrdatas: Field<Vec<String>>,
+                      keep_until: Option<NodeId>| {
+            let mut r = BuildGoogleDnsRecordSet {
+                id: id::domain().child(key),
+                descriptor: format!("{} {type_} record", d.name),
+                provider: provider.clone(),
+                managed_zone: d.zone.as_str().into(),
+                name: fqdn.as_str().into(),
+                type_: type_.into(),
+            }
+            .build()
+            .set_project(d.zone_project.as_str())
+            .set_ttl(300.0)
+            .set_rrdatas(rrdatas);
+            if let Some(n) = keep_until {
+                r = r.delete_after(EventRef::Delete(n));
+            }
+            r.add(graph)
+        };
+
+        // Prove ownership: Cloud Run maps only domains the caller has verified.
+        let token = BuildDataGoogleSiteVerificationToken {
+            id: id::domain().child("verification-token"),
+            descriptor: format!("{} verification token", d.name),
+            provider: provider.clone(),
+            identifier: d.name.as_str().into(),
+            type_: "INET_DOMAIN".into(),
+            verification_method: "DNS_TXT".into(),
+        }
+        .build()
+        .add(&mut graph);
+        let txt = record(
+            &mut graph,
+            "txt",
+            "TXT",
+            Field::list([token.token().required()]),
+            // Verification depends on the record; remove it only afterwards.
+            Some(id::domain().child("verification")),
+        );
+        let verified = BuildGoogleSiteVerificationWebResource {
+            id: id::domain().child("verification"),
+            descriptor: format!("{} ownership", d.name),
+            provider: provider.clone(),
+            site: Field::list([BuildGoogleSiteVerificationWebResourceInputsSite {
+                identifier: d.name.as_str().into(),
+                type_: "INET_DOMAIN".into(),
+            }
+            .build()]),
+            verification_method: "DNS_TXT".into(),
+        }
+        .build()
+        // Verify once the record exists; keep ownership until the mapping is gone.
+        .after(EventRef::Node(txt.base().node.clone()))
+        .delete_after(EventRef::Delete(id::domain().child("mapping")))
+        .add(&mut graph);
+
+        BuildGoogleCloudRunDomainMapping {
+            id: id::domain().child("mapping"),
+            descriptor: format!("{} → service", d.name),
+            provider: provider.clone(),
+            location: cfg.region.as_str().into(),
+            name: d.name.as_str().into(),
+            spec: Field::list([BuildGoogleCloudRunDomainMappingInputsSpec {
+                route_name: service.name(),
+            }
+            .build()]),
+        }
+        .build()
+        .set_project(cfg.project.as_str())
+        .after(EventRef::Node(verified.base().node.clone()))
+        .add(&mut graph);
+        for (key, type_, addrs) in [("a", "A", FRONTEND_A), ("aaaa", "AAAA", FRONTEND_AAAA)] {
+            record(
+                &mut graph,
+                key,
+                type_,
+                Field::list(addrs.iter().copied()),
+                None,
+            );
+        }
+    }
 
     graph
 }

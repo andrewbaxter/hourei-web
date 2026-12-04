@@ -22,6 +22,10 @@ fn main() {
             "google_artifact_registry_repository",
             "google_cloud_run_v2_service",
             "google_service_account",
+            "data.google_site_verification_token",
+            "google_site_verification_web_resource",
+            "google_dns_record_set",
+            "google_cloud_run_domain_mapping",
         ],
     )
     .unwrap_or_else(|e| panic!("generating Google provider bindings: {e}"));

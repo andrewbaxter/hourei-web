@@ -159,7 +159,14 @@ flake.nix             Lean toolchain, crane builds (native, wasm, deploy staged 
     which the state store (adastra reads `GOOGLE_APPLICATION_CREDENTIALS`,
     refreshing as needed) and the provider use, and an access token
     (`GOOGLE_OAUTH_ACCESS_TOKEN`) for pushing the image. Pull requests from
-    forks get no OIDC token and skip the diff. Organization policy must allow
+    forks get no OIDC token and skip the diff. With `--domain` (CI:
+    `hourei.isandrew.com`, the apex of zone `hourei-isandrew-com` in
+    `global-513313`, delegated from `isandrew.com`) the graph also proves
+    ownership (a Site Verification token in a TXT record, then the verified
+    web resource, which needs the `siteverification` OAuth scope), maps the
+    domain to the service with a Cloud Run domain mapping (free, with a
+    managed certificate), and points A/AAAA records at Google's front end,
+    since a zone apex cannot hold a CNAME. Organization policy must allow
     the Cloud Run, Artifact Registry and IAM APIs in the project; Cloud Run
     pulls from Artifact Registry only.
     Costs are kept down without a CDN: the service scales to zero and is
