@@ -50,14 +50,13 @@
       },
       "locked": {
         "lastModified": 1796403039,
-        "narHash": "sha256-cbEnImCMjKFsRLRRQgg30AWhQUp2LVCB4Ud+eHVjx5Q=",
-        "path": "/mnt/home-dev/r/finapi/hourei",
-        "type": "path"
+        "narHash": "sha256-vSH+0P+Pe5s9L7M1JJ1bJVGBc/pm7D+0ywtTM6gF738=",
+        "type": "tarball",
+        "url": "https://github.com/andrewbaxter/hourei/archive/f549844654b3d6330ca30efdf420429fab961fbc338f741914208fa364b4e036.tar.gz"
       },
       "original": {
-        "owner": "andrewbaxter",
-        "repo": "hourei",
-        "type": "github"
+        "type": "tarball",
+        "url": "https://github.com/andrewbaxter/hourei/archive/f549844654b3d6330ca30efdf420429fab961fbc338f741914208fa364b4e036.tar.gz"
       }
     },
     "nixpkgs": {

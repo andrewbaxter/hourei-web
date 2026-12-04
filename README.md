@@ -18,7 +18,9 @@ against a local checkout: `nix develop path:. --override-input hourei path:$PWD/
 Both repositories use SHA-256 object IDs. Nix's git fetcher (libgit2) cannot
 open SHA-256 repositories, so every flake reference here is `path:.` (which
 also copies untracked files; the builds take only what they name). The
-`hourei` input is `github:`, which goes through GitHub's API instead.
+`github:` fetcher requires SHA-1 commit IDs too, so the `hourei` input is
+GitHub's tarball of one commit, locked by content hash: to move it, put the
+new commit ID in `flake.nix` and run `nix flake update hourei --flake path:.`.
 
 ## Layout
 
