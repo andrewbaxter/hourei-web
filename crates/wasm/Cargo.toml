@@ -1,0 +1,15 @@
+[package]
+name = "horei-wasm"
+description = "Browser bindings for the Horei interpreter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+horei-api = { path = "../api" }
+horei-eval = { path = "../eval" }
+serde_json = { workspace = true }
+wasm-bindgen = "0.2"

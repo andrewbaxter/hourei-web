@@ -1,0 +1,19 @@
+[package]
+name = "horei"
+description = "Command line for the Horei corpus: differential checks against Lean, form schemas, evaluation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "horei"
+path = "src/main.rs"
+
+[dependencies]
+horei-api = { path = "../api" }
+horei-eval = { path = "../eval" }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+clap = { version = "4", features = ["derive", "env"] }
+roxmltree = "0.21.2"
+serde = { workspace = true, features = ["derive"] }

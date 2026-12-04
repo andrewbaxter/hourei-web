@@ -5,8 +5,9 @@ tied to the exact element of the official e-Gov text it implements. The Lean
 environment is the single source of truth; the explorer, forms, translations and
 progress reports are all derived from it by export.
 
-Status: library and first encoding (Banking Act, Chapter 7-6 registration rules).
-Explorer, MCP server and agent pipeline are not started yet.
+Status: library, first encoding (Banking Act, Chapter 7-6 registration rules),
+IR export, Rust interpreter checked against Lean, static explorer with forms.
+MCP server and agent pipeline are not started yet.
 
 ## Layout
 
@@ -17,15 +18,48 @@ lean/                 Lake project
     Attr.lean         `instrument` command, @[provision], @[term]
     Rule.lean         unless' / anyOf / allOf — labelled rule shapes
     Date.lean         Date and statutory period predicates
-    Check.lean        citation-required linter, #check_axioms
-    Export.lean       #export_corpus → JSON for downstream tools
+    IR.lean           the first-order IR and the compiler from elaborated terms
+    Vectors.lean      `#vector` — concrete cases recorded for differential tests
+    Check.lean        linters (citation, IR), #check_axioms, #check_decidable
+    Export.lean       #export_corpus → corpus.json
   Law/                encodings, one Lake module per article group
     L356AC0000000059/ 銀行法 (e-Gov law ID)
-  Tests/              concrete cases decided by `decide`, general theorems, checks
+  Tests/              cases decided by `decide`, theorems, vectors, checks, export
+crates/
+  api/                serde mirror of the export: the contract with everything downstream
+  eval/               IR interpreter (partial inputs → needed inputs), forms, vector check
+  cli/                `horei`: check-vectors, list, form, eval, site
+  wasm/               browser bindings (wasm-bindgen)
+site/                 static explorer (index.html, app.js, style.css); data/ and pkg/ are generated
 snapshots/<lawId>/    pinned e-Gov XML the encodings were written against
-tools/coverage.py     which snapshot elements the corpus cites, and which it does not
-flake.nix             dev shell with the pinned Lean toolchain
+flake.nix             Lean toolchain, crane builds (native and wasm staged separately), checks, site
 ```
+
+## How it fits together
+
+1. **Lean** holds the law. `@[provision "52_61_5/1/1/3"]` ties each declaration
+   to an e-Gov element; `@[term …]` records the source term, translations and
+   whether it is open-textured or delegated. Concrete cases are `example … := by
+   decide`; general properties are theorems.
+2. **IR.** `Horei.IR.compileDecl` lowers each cited definition to a small
+   first-order language (connectives, equality and order, `∃ x ∈ list`,
+   structure fields, enumerations, options, dates, calls). What does not fit is
+   exported with an `irError` and flagged by the `linter.irRequired` linter.
+3. **Vectors.** `#vector «登録を拒否されない» «基準日» «清廉な法人»` records the
+   rule, its arguments as literal IR, and the truth value Lean computes.
+4. **Export.** `#export_corpus` writes `corpus.json`: instruments, declarations
+   (citation, term, type, docstring, source lines, dependencies, IR), vectors.
+5. **Rust.** `horei-eval` interprets the IR. Inputs may be unknown; connectives
+   short-circuit around unknowns and the result lists exactly the inputs that
+   still matter, which is what the forms ask for next. `horei check-vectors`
+   (and `cargo test`, and `nix flake check`) fail if the interpreter disagrees
+   with Lean on any vector.
+6. **Explorer.** `horei site` turns snapshots plus the export into JSON; the
+   static page shows each law with coverage status per element, a Lean button
+   per element (or "not yet encoded"), term links from statute text to
+   definitions, declaration pages with source, dependency graph and a form that
+   evaluates the rule in the browser through wasm. UI follows the browser
+   locale (English or Japanese) and falls back to Japanese.
 
 ## Conventions
 
@@ -38,7 +72,8 @@ split is a rule, not a preference.
 
 **Citations.** Every `def`, `theorem`, `structure` and `inductive` in a `Law`
 module carries `@[provision "52_61_5/1/1/3"]`: article, paragraph, item and
-subitems as e-Gov `Num` values. The linter rejects uncited declarations. The
+subitems as e-Gov `Num` values. The linter rejects uncited declarations and
+`horei site` rejects citations that match no element of the snapshot. The
 instrument is named once per file:
 
 ```lean
@@ -59,21 +94,33 @@ law: it records how one authority reads a term when it is the one applying it,
 and is encoded as that authority's qualified reading, never merged into the
 statute tier.
 
-**Rules are decidable.** Every predicate has a `Decidable` instance so concrete
-cases run with `decide`, forms can be evaluated, and general properties can
-still be proven as theorems.
+**Rules are decidable and executable.** Every predicate has a `Decidable`
+instance (`#check_decidable` enforces it) so concrete cases run with `decide`,
+and every cited definition compiles to the IR so the same rule runs in the
+browser. The two evaluators are kept honest by the vectors.
 
 **Procedural duties** of authorities (notify within N days, keep a register) are
-not encoded yet; the coverage report lists them as unencoded rather than hiding
+not encoded yet; the explorer shows them as not yet encoded rather than hiding
 them.
 
 ## Build
 
 ```sh
-nix develop           # or install Lean 4.35.0 via elan
-cd lean && lake build # builds library, encodings, runs tests and checks, writes .lake/build/corpus.json
-python3 -I ../tools/coverage.py ../snapshots/356AC0000000059/*.xml .lake/build/corpus.json --article 52_61
+nix develop                      # Lean 4.35, Rust with wasm target, wasm-bindgen
+cd lean && lake build            # library, encodings, tests, checks, .lake/build/corpus.json
+cd .. && cargo test              # interpreter vs Lean vectors (reads lean/.lake/build/corpus.json)
+cargo run -p horei -- check-vectors
+cargo run -p horei -- form '«銀行法».«登録拒否事由»'
+cargo run -p horei -- site       # site/data from snapshots/ and the corpus
+wasm-bindgen --target web --out-dir site/pkg --out-name horei \
+  "$(cargo metadata --format-version 1 | jq -r .target_directory)/wasm32-unknown-unknown/release/horei_wasm.wasm"
+python3 -m http.server -d site   # open http://localhost:8000/
 ```
+
+Or all at once: `nix build .#site` produces the deployable directory, and
+`nix flake check` runs the Lean build, the differential tests, clippy and fmt.
+CI publishes the site (with coverage metrics in `data/index.json`) as a build
+artifact and to GitHub Pages; metrics are never committed.
 
 Fetching a snapshot:
 

@@ -1,3 +1,7 @@
 lean/.lake/
 result
+result-*
 *.pyc
+target/
+site/pkg/
+site/data/
