@@ -8,3 +8,10 @@ site/data/
 agents/state.json
 agents/transcripts/
 agents/work/
+
+# credentials and deploy artifacts never belong in the repo
+/gcp-*.json
+*-key.json
+/deploy/providers/
+/deploy/state.json*
+errored-state-*.json

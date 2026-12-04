@@ -39,7 +39,13 @@
           ${lib.concatMapStrings (c: "cp -r ${./crates}/${c} $out/crates/${c}\n") crates}
         '';
 
+        allCrates = [ "api" "eval" "cli" "server" "agents" "explorer" "deploy" ];
         nativeSrc = stageCrates "native" [ "api" "eval" "cli" "server" "agents" ];
+        deploySrc = stageCrates "deploy" [ "deploy" ];
+        allSrc = stageCrates "all" allCrates;
+        # The Google Terraform provider, pinned in nix/providers.nix; the deploy
+        # crate reads its schema at build time and drives it at run time.
+        providers = import ./nix/providers.nix { inherit pkgs; };
         wasmSrc = stageCrates "wasm" [ "api" "eval" "explorer" ];
 
         # Staged sources are derivations, so crane cannot read their manifests
@@ -66,6 +72,29 @@
           cargoExtraArgs = "--offline";
         };
         nativeDeps = craneLib.buildDepsOnly (nativeArgs // { pname = "horei-native-deps"; });
+
+        # The deployment program: adastra graph driving the Google provider.
+        # Its build script reads the provider's schema, so the provider is a
+        # build input; the runtime also needs it, plus skopeo for image pushes.
+        deployArgs = common // {
+          pname = "horei-deploy";
+          cargoTomlContents = manifest "horei-deploy";
+          src = deploySrc;
+          cargoExtraArgs = "--offline";
+          HOREI_PROVIDERS = "${providers}";
+        };
+        deployDeps = craneLib.buildDepsOnly (deployArgs // { pname = "horei-deploy-deps"; });
+        horeiDeploy = craneLib.buildPackage (deployArgs // {
+          cargoArtifacts = deployDeps;
+          doCheck = false;
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+          postInstall = ''
+            wrapProgram $out/bin/horei-deploy \
+              --set-default HOREI_PROVIDERS ${providers} \
+              --set-default SSL_CERT_FILE ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt \
+              --prefix PATH : ${lib.makeBinPath [ pkgs.skopeo ]}
+          '';
+        });
 
         wasmArgs = common // {
           pname = "horei-wasm";
@@ -113,11 +142,27 @@
           cp -r ${horeiWasm}/pkg $out/pkg
           horei --corpus ${leanCheck}/corpus.json site --snapshots ${./snapshots} --out $out/data
         '';
+        # The container Cloud Run runs: horei-server serving the explorer and
+        # MCP at /mcp. Pushed by horei-deploy; the tag is the store hash.
+        image = pkgs.dockerTools.buildLayeredImage {
+          name = "horei";
+          tag = "latest";
+          contents = [ pkgs.cacert ];
+          config = {
+            Cmd = [
+              "${horei}/bin/horei-server"
+              "--data" "${site}/data"
+              "serve" "--listen" "0.0.0.0:8080" "--static" "${site}"
+            ];
+            ExposedPorts = { "8080/tcp" = { }; };
+          };
+        };
       in {
         packages = {
           default = horei;
-          inherit horei site;
+          inherit horei site providers image;
           horei-wasm = horeiWasm;
+          horei-deploy = horeiDeploy;
           corpus = leanCheck;
         };
 
@@ -134,7 +179,23 @@
             cargoArtifacts = nativeDeps;
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           });
-          fmt = craneLib.cargoFmt (nativeArgs // { pname = "horei-fmt"; cargoExtraArgs = ""; });
+          fmt = craneLib.cargoFmt (nativeArgs // { pname = "horei-fmt"; src = allSrc; cargoExtraArgs = ""; });
+          # Deployment graph ordering with mocks, the sanitized-state round
+          # trip, the GCS store against fake-gcs-server, and a push of the real
+          # image into a local registry.
+          deploy = craneLib.cargoTest (deployArgs // {
+            pname = "horei-deploy-check";
+            cargoArtifacts = deployDeps;
+            nativeBuildInputs = [ pkgs.fake-gcs-server pkgs.distribution pkgs.skopeo ];
+            HOREI_TEST_IMAGE = "${image}";
+            # reqwest loads system roots at client construction; the sandbox has none.
+            SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+          });
+          deploy-clippy = craneLib.cargoClippy (deployArgs // {
+            pname = "horei-deploy-clippy";
+            cargoArtifacts = deployDeps;
+            cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+          });
         };
 
         devShells.default = pkgs.mkShell {
@@ -143,10 +204,14 @@
             toolchain
             pkgs.wasm-bindgen-cli
             pkgs.typescript
+            pkgs.skopeo
+            pkgs.fake-gcs-server
+            pkgs.distribution
             pkgs.python3
             pkgs.curl
             pkgs.jq
           ];
+          HOREI_PROVIDERS = "${providers}";
           shellHook = ''
             echo "lean: $(lean --version 2>/dev/null || echo unavailable)"
             echo "Lean project: ./lean   (lake build)    Rust: cargo test / nix flake check"

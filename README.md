@@ -35,11 +35,14 @@ crates/
                       build.rs describes every component once → Rust glue + site/style_export.d.ts
   server/             `horei-server`: MCP over stdio or HTTP (htwrap), static host for the site
   agents/             `horei-agents`: encoding agents — prompt, build, feed back, record
+  deploy/             `horei-deploy`: the Cloud Run deployment as an adastra graph (Google provider via exterra)
 agents/               GUIDE.md (the agents' instructions); state.json and transcripts/ are generated
+deploy/               state.sanitized.json (committed by CI after each production apply); providers/ is generated
 site/                 presentation layer: style.js (components + CSS-in-JS), style_test.js + index_test.html
                       (mock pages), ai.js (SDK loop), style_export.d.ts (generated contract); data/, pkg/ generated
 snapshots/<lawId>/    pinned e-Gov XML the encodings were written against
-flake.nix             Lean toolchain, crane builds (native and wasm staged separately), checks, site
+nix/providers.nix     the Terraform provider pinned by version and checksum
+flake.nix             Lean toolchain, crane builds (native, wasm, deploy staged separately), checks, site, image
 ```
 
 ## How it fits together
@@ -119,6 +122,38 @@ flake.nix             Lean toolchain, crane builds (native and wasm staged separ
    there so two workers cannot land clashing names. Token use is recorded per
    task and summed by `status`.
 
+10. **Deployment** (`crates/deploy`). The explorer and the MCP endpoint are one
+    Cloud Run service running `horei-server` from the image `nix build .#image`
+    produces (`horei-server --static site` plus `/mcp`). The infrastructure is
+    an [adastra](https://github.com/andrewbaxter/adastra) graph: the Cloud Run
+    and Artifact Registry APIs, a Docker repository, the pushed image, and the
+    service (public through `invoker_iam_disabled`, which needs no `allUsers`
+    binding and so survives domain-restricted sharing). Google resources come from the
+    Terraform provider through exterra; `nix/providers.nix` pins the provider
+    by version and checksum and the deploy crate's `build.rs` reads its schema
+    to generate typed node builders, so the provider is fetched once and cached
+    like any other store path (in CI the whole nix store is cached between
+    runs). The pushed image is a custom resource: the archive's store hash is
+    the tag, `skopeo` pushes it and reads back the digest, and the service runs
+    the digest, so a rebuilt image replaces the pushed image and updates the
+    service in one apply. State is kept in a GCS bucket by object generation
+    (conditional writes, a lock object created with `ifGenerationMatch=0`).
+    After `apply`, `destroy` and `refresh` the program writes a *sanitized*
+    state, every sensitive value replaced by a salted hash, next to the state
+    in the bucket and to `deploy/state.sanitized.json`; CI commits that file,
+    and pull requests run `diff --against deploy/state.sanitized.json` and post
+    the result as a comment (and in the job summary), with no access to the
+    real state. The CI secrets are `GCP_DEPLOY_CREDENTIALS` (a service-account
+    key with Cloud Run admin, Artifact Registry admin, Service Usage admin,
+    Storage object admin on the state bucket, and `iam.serviceAccounts.actAs`
+    on the Compute default service account the service runs as)
+    and `GCP_READONLY_CREDENTIALS` (any viewer key; the provider will not plan
+    without credentials), and the variables `GCP_PROJECT`, `GCP_REGION`
+    (default `asia-northeast1`) and `GCP_STATE_BUCKET` (default
+    `<project>-tfstate`, created by `horei-deploy bootstrap`). The organization
+    policy `gcp.restrictServiceUsage` must allow `artifactregistry.googleapis.com`
+    in the target project; Cloud Run pulls from Artifact Registry only.
+
 ## Conventions
 
 **Names.** Everything the library provides is English (`Date`, `provision`,
@@ -181,10 +216,34 @@ cargo run -p horei-agents -- plan 356AC0000000059 --article 52_61    # what is l
 ANTHROPIC_API_KEY=… cargo run -p horei-agents -- run 356AC0000000059 52_61_7
 ```
 
+Deploying (the dev shell sets `HOREI_PROVIDERS`; outside it, `nix build .#providers`
+and point `HOREI_PROVIDERS` at the result, or symlink it to `deploy/providers`):
+
+```sh
+export GOOGLE_APPLICATION_CREDENTIALS=key.json        # or GOOGLE_CREDENTIALS, or GOOGLE_OAUTH_ACCESS_TOKEN
+nix build .#image .#horei-deploy -o out               # out = the image archive, out-1/bin/horei-deploy
+out-1/bin/horei-deploy --project P bootstrap          # create the state bucket once
+out-1/bin/horei-deploy --project P --image "$(readlink -f out)" diff
+out-1/bin/horei-deploy --project P --image "$(readlink -f out)" apply
+out-1/bin/horei-deploy --project P url
+out-1/bin/horei-deploy --project P --image "$(readlink -f out)" diff --against deploy/state.sanitized.json  # what CI does on PRs
+out-1/bin/horei-deploy --project P destroy
+```
+
+Testing without a registry or a bucket: `--image-ref us-docker.pkg.dev/cloudrun/container/hello`
+runs a public image instead of pushing one, and `--state-file state.json` keeps
+the state locally. `cargo test -p horei-deploy` covers the graph with mock
+resources and the sanitized round trip; with `fake-gcs-server`, `registry`
+(distribution) and `skopeo` on PATH (the dev shell) it also exercises the GCS
+store and, given `HOREI_TEST_IMAGE=$(nix build .#image --print-out-paths)`,
+pushes the real image into a throwaway local registry.
+
 Or all at once: `nix build .#site` produces the deployable directory, and
-`nix flake check` runs the Lean build, the differential tests, clippy and fmt.
-CI publishes the site (with coverage metrics in `data/index.json`) as a build
-artifact and to GitHub Pages; metrics are never committed.
+`nix flake check` runs the Lean build, the differential tests, the deployment
+tests, clippy and fmt. CI uploads the site (with coverage metrics in
+`data/index.json`) as a build artifact, comments the deployment diff on pull
+requests, and on `main` applies to production and commits the sanitized state;
+metrics are never committed.
 
 Fetching a snapshot:
 

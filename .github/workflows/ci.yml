@@ -7,8 +7,12 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+
+# Every nix store path (Lean, cargo dependencies, the pinned Terraform
+# provider, the container image) is cached between runs; the key changes with
+# the lock files so a stale cache is still a valid starting point.
+env:
+  NIX_CONFIG: experimental-features = nix-command flakes
 
 jobs:
   check:
@@ -16,10 +20,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
+      - uses: nix-community/cache-nix-action@v6
         with:
-          extra_nix_config: experimental-features = nix-command flakes
-      # Lean corpus builds, #check_axioms / #check_decidable pass, linters are clean,
-      # and the Rust interpreter agrees with Lean on every #vector.
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          gc-max-store-size-linux: 4G
+          purge: true
+          purge-prefixes: nix-${{ runner.os }}-
+          purge-created: 0
+          purge-primary-key: never
+      # Lean corpus builds, #check_axioms / #check_decidable pass, linters are
+      # clean, the Rust interpreter agrees with Lean on every #vector, and the
+      # deployment graph tests pass (mocks, fake GCS, local registry push).
       - run: nix flake check -L
 
   site:
@@ -28,26 +40,115 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
+      - uses: nix-community/cache-nix-action@v6
         with:
-          extra_nix_config: experimental-features = nix-command flakes
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
       - run: nix build -L .#site
       # Coverage metrics live in index.json inside the site, never in the repo.
       - uses: actions/upload-artifact@v4
         with:
           name: site
           path: result/
-      - uses: actions/upload-pages-artifact@v3
-        if: github.ref == 'refs/heads/main'
-        with:
-          path: result/
 
+  # Pull requests: what `apply` would do, computed against the sanitized state
+  # committed by the last production run. Needs a read-only GCP credential
+  # only because the Terraform provider refuses to plan without one; it never
+  # touches the real state.
+  deploy-diff:
+    if: github.event_name == 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+      - run: nix build -L .#providers .#image .#horei-deploy -o out
+      - name: diff
+        id: diff
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GCP_READONLY_CREDENTIALS }}
+          HOREI_GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          HOREI_GCP_REGION: ${{ vars.GCP_REGION || 'asia-northeast1' }}
+        run: |
+          set -o pipefail
+          image=$(readlink -f out-1)
+          {
+            echo '<!-- horei-deploy-diff -->'
+            echo '### Deployment diff'
+            echo
+            echo "Against \`deploy/state.sanitized.json\` at \`$(git rev-parse --short HEAD)\`, image \`$(basename "$image")\`."
+            echo
+            echo '```'
+            out-2/bin/horei-deploy --image "$image" diff --against deploy/state.sanitized.json 2>&1 | tee diff.txt
+            echo '```'
+          } > comment.md
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+      - name: comment
+        # Forks get a read-only token; the step summary above still has the diff.
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('comment.md', 'utf8');
+            const marker = '<!-- horei-deploy-diff -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const mine = comments.find(c => c.body && c.body.startsWith(marker));
+            if (mine) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+  # Main: apply to production, then record the state. The real state goes to
+  # the GCS bucket (the store does that, locked and revisioned); the sanitized
+  # state goes next to it in the bucket and into the repo for PR diffs.
   deploy:
     if: github.ref == 'refs/heads/main'
-    needs: site
+    needs: [check, site]
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency: deploy-production
+    environment: production
+    permissions:
+      contents: write
     steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: cachix/install-nix-action@v31
+      - uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+      - run: nix build -L .#providers .#image .#horei-deploy -o out
+      - name: apply
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GCP_DEPLOY_CREDENTIALS }}
+          HOREI_GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          HOREI_GCP_REGION: ${{ vars.GCP_REGION || 'asia-northeast1' }}
+          HOREI_STATE_BUCKET: ${{ vars.GCP_STATE_BUCKET }}
+        run: |
+          set -o pipefail
+          out-2/bin/horei-deploy --image "$(readlink -f out-1)" apply 2>&1 | tee apply.txt
+          { echo '### Deployment'; echo; echo '```'; cat apply.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: record sanitized state
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add deploy/state.sanitized.json
+          if git diff --cached --quiet; then
+            echo "sanitized state unchanged"
+            exit 0
+          fi
+          git commit -m "deploy: record sanitized state after ${GITHUB_SHA::7} [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main

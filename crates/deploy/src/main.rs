@@ -1,0 +1,292 @@
+//! `horei-deploy`: the Cloud Run deployment as an adastra program.
+//!
+//! State lives in a GCS bucket (locked and revisioned by object generation).
+//! After `apply`, `destroy` and `refresh` a sanitized copy of the state, with
+//! every sensitive value replaced by a salted hash, is written next to it in
+//! the bucket and to `--sanitized` locally; CI commits that file so pull
+//! requests can `diff --against deploy/state.sanitized.json` without any
+//! access to the real state.
+
+mod auth;
+mod gcs;
+mod graph;
+mod image;
+#[cfg(test)]
+mod tests;
+
+exterra_adastra::import!(pub google);
+
+use adastra::app::{run, Command};
+use adastra::store::{FileStore, StateStore};
+use adastra::{Options, Registry, State};
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand};
+use graph::{Config, ImageSource};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Parser)]
+#[command(
+    name = "horei-deploy",
+    about = "Deploy the Horei explorer and MCP server to Cloud Run"
+)]
+struct Cli {
+    /// GCP project to deploy into.
+    #[arg(long, env = "HOREI_GCP_PROJECT")]
+    project: Option<String>,
+    /// Cloud Run region.
+    #[arg(long, env = "HOREI_GCP_REGION", default_value = "asia-northeast1")]
+    region: String,
+    /// Service name (also the Artifact Registry repository).
+    #[arg(long, env = "HOREI_SERVICE", default_value = "horei")]
+    name: String,
+    /// Docker archive to push (from `nix build .#image`).
+    #[arg(long, env = "HOREI_IMAGE", conflicts_with = "image_ref")]
+    image: Option<PathBuf>,
+    /// Run an existing public image instead of pushing one (testing).
+    #[arg(long, env = "HOREI_IMAGE_REF")]
+    image_ref: Option<String>,
+    /// Directory holding the Terraform provider binaries (`google`).
+    #[arg(long, env = "HOREI_PROVIDERS", default_value = env!("HOREI_PROVIDERS_BUILD"))]
+    providers: PathBuf,
+    /// GCS bucket holding the state; default `<project>-tfstate`.
+    #[arg(long, env = "HOREI_STATE_BUCKET")]
+    state_bucket: Option<String>,
+    /// Object name of the state within the bucket.
+    #[arg(long, env = "HOREI_STATE_KEY", default_value = "horei/state.json")]
+    state_key: String,
+    /// Keep the state in a local file instead of a bucket (testing).
+    #[arg(long, env = "HOREI_STATE_FILE", conflicts_with = "state_bucket")]
+    state_file: Option<PathBuf>,
+    /// Where to write the sanitized state after a run.
+    #[arg(
+        long,
+        env = "HOREI_SANITIZED",
+        default_value = "deploy/state.sanitized.json"
+    )]
+    sanitized: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create or update everything so it matches the graph.
+    Apply,
+    /// Delete everything the state knows about.
+    Destroy,
+    /// Show what `apply` would do, without changing anything.
+    Diff {
+        /// Diff against a (sanitized) state file instead of the store; a
+        /// missing file means an empty state.
+        #[arg(long)]
+        against: Option<PathBuf>,
+    },
+    /// Re-read every resource and record drift in the state.
+    Refresh,
+    /// Remove a stale lock left by a crashed run.
+    Unlock,
+    /// Write the sanitized state from the store without running anything.
+    Sanitize,
+    /// Create the state bucket if it does not exist.
+    Bootstrap,
+    /// Print the service URL from the state.
+    Url,
+}
+
+enum Store {
+    File(FileStore),
+    Gcs(gcs::GcsStore),
+}
+
+impl Store {
+    async fn load_state(&self) -> Result<State> {
+        Ok(match self {
+            Store::File(s) => s.load().await?.0,
+            Store::Gcs(s) => s.load().await?.0,
+        })
+    }
+}
+
+fn load_state_file(path: &Path) -> Result<State> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let json = serde_json::from_str(&text)
+                .with_context(|| format!("parsing {}", path.display()))?;
+            State::from_json(json).map_err(|e| anyhow!("{}: {e}", path.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+fn encode_state(state: &State) -> Vec<u8> {
+    let mut out = serde_json::to_vec_pretty(&state.to_json()).expect("state serializes");
+    out.push(b'\n');
+    out
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let tokens = auth::Tokens::from_env()?.map(Arc::new);
+    let project = cli
+        .project
+        .clone()
+        .or_else(|| tokens.as_ref().and_then(|t| t.project().map(str::to_string)))
+        .ok_or_else(|| anyhow!("no project: pass --project or set HOREI_GCP_PROJECT (or use a service account key, whose project is the default)"))?;
+    let image = match (&cli.image, &cli.image_ref) {
+        (Some(p), _) => ImageSource::Archive(
+            p.canonicalize()
+                .with_context(|| format!("image archive {}", p.display()))?
+                .display()
+                .to_string(),
+        ),
+        (None, Some(r)) => ImageSource::Reference(r.clone()),
+        (None, None) => {
+            if !matches!(
+                cli.cmd,
+                Cmd::Destroy
+                    | Cmd::Unlock
+                    | Cmd::Sanitize
+                    | Cmd::Bootstrap
+                    | Cmd::Url
+                    | Cmd::Refresh
+            ) {
+                bail!("no image: pass --image <docker archive> (nix build .#image) or --image-ref <existing image>");
+            }
+            ImageSource::Reference(String::new())
+        }
+    };
+    let cfg = Config {
+        project: project.clone(),
+        region: cli.region.clone(),
+        name: cli.name.clone(),
+        image,
+    };
+
+    let store = match &cli.state_file {
+        Some(p) => Store::File(FileStore::new(p)),
+        None => {
+            let bucket = cli
+                .state_bucket
+                .clone()
+                .unwrap_or_else(|| format!("{project}-tfstate"));
+            Store::Gcs(gcs::GcsStore::new(&bucket, &cli.state_key, tokens.clone()))
+        }
+    };
+
+    if let Cmd::Bootstrap = cli.cmd {
+        return match &store {
+            Store::Gcs(s) => {
+                let created = s.ensure_bucket(&project, &cli.region).await?;
+                println!(
+                    "{}: {}",
+                    s.describe(),
+                    if created {
+                        "bucket created"
+                    } else {
+                        "bucket exists"
+                    }
+                );
+                Ok(())
+            }
+            Store::File(_) => Ok(()),
+        };
+    }
+    if let Cmd::Url = cli.cmd {
+        let state = store.load_state().await?;
+        match state.current(&graph::id::service()) {
+            Some(s) => println!("{}", s.outputs["uri"].as_str().unwrap_or("(unknown)")),
+            None => bail!("the service is not in the state"),
+        }
+        return Ok(());
+    }
+
+    let mut registry = Registry::new();
+    let host = exterra_adastra::Host::new(None)?;
+    google::register(&host, &mut registry, &cli.providers.join("google"))
+        .await
+        .with_context(|| {
+            format!(
+                "loading the Google provider from {}",
+                cli.providers.display()
+            )
+        })?;
+    registry
+        .register(image::PushedImageRegistration {
+            tokens: tokens.clone(),
+        })
+        .map_err(|e| anyhow!("{e}"))?;
+    let graph = graph::graph(&cfg);
+    let options = Options::default();
+
+    if let Cmd::Diff {
+        against: Some(path),
+    } = &cli.cmd
+    {
+        let state = load_state_file(path)?;
+        let report = adastra::diff_with(&graph, &state, &registry, &options).await?;
+        println!("{report}");
+        return Ok(());
+    }
+
+    let command = match cli.cmd {
+        Cmd::Apply => Command::Apply,
+        Cmd::Destroy => Command::Destroy,
+        Cmd::Diff { .. } => Command::Diff,
+        Cmd::Refresh => Command::Refresh,
+        Cmd::Unlock => Command::Unlock,
+        Cmd::Sanitize => return sanitize(&store, &registry, &cli.sanitized).await,
+        Cmd::Bootstrap | Cmd::Url => unreachable!(),
+    };
+    let result = match &store {
+        Store::File(s) => run(command, &graph, &registry, s, &options).await,
+        Store::Gcs(s) => run(command, &graph, &registry, s, &options).await,
+    };
+    // Whatever happened, the state that was saved is what the sanitized copy
+    // must reflect; write it before reporting the error.
+    let sanitized = match command {
+        Command::Apply | Command::Destroy | Command::Refresh => {
+            sanitize(&store, &registry, &cli.sanitized).await
+        }
+        _ => Ok(()),
+    };
+    result?;
+    sanitized?;
+    if let Command::Apply = command {
+        let state = store.load_state().await?;
+        if let Some(s) = state.current(&graph::id::service()) {
+            println!(
+                "service: {}",
+                s.outputs["uri"].as_str().unwrap_or("(unknown)")
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Sanitize the stored state and write it locally and, for bucket stores,
+/// next to the state in the bucket.
+async fn sanitize(store: &Store, registry: &Registry, local: &Path) -> Result<()> {
+    let state = store.load_state().await?;
+    let clean = adastra::sanitize::sanitize(&state, registry).map_err(|e| anyhow!("{e}"))?;
+    let bytes = encode_state(&clean);
+    if let Some(dir) = local.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir)?;
+        }
+    }
+    std::fs::write(local, &bytes).with_context(|| format!("writing {}", local.display()))?;
+    if let Store::Gcs(s) = store {
+        s.put(&s.sanitized_key(), bytes).await?;
+        eprintln!(
+            "sanitized state: {} and gs://…/{}",
+            local.display(),
+            s.sanitized_key()
+        );
+    } else {
+        eprintln!("sanitized state: {}", local.display());
+    }
+    Ok(())
+}
