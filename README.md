@@ -7,7 +7,8 @@ progress reports are all derived from it by export.
 
 Status: library, first encoding (Banking Act, Chapter 7-6 registration rules),
 IR export, Rust interpreter checked against Lean, static explorer with forms,
-MCP server (stdio and HTTP). Browser AI and the agent pipeline are not started.
+MCP server (stdio and HTTP), bring-your-own-key assistant in the explorer. The
+agent pipeline is not started.
 
 ## Layout
 
@@ -31,7 +32,7 @@ crates/
   cli/                `horei`: check-vectors, list, form, eval, site
   wasm/               browser bindings (wasm-bindgen)
   server/             `horei-server`: MCP over stdio or HTTP (htwrap), static host for the site
-site/                 static explorer (index.html, app.js, style.css); data/ and pkg/ are generated
+site/                 static explorer (index.html, app.js, ai.js, style.css); data/ and pkg/ are generated
 snapshots/<lawId>/    pinned e-Gov XML the encodings were written against
 flake.nix             Lean toolchain, crane builds (native and wasm staged separately), checks, site
 ```
@@ -72,6 +73,15 @@ flake.nix             Lean toolchain, crane builds (native and wasm staged separ
    Cursor install links, the Claude Code command and a config snippet for the
    hosted URL. No database yet: the corpus fits in memory, and search is a
    scan; `good-ormning` comes in when there is state to keep.
+
+8. **Browser assistant.** The explorer's "AI assistant" page takes an Anthropic
+   API key (kept in `sessionStorage`, gone when the tab closes) and runs a
+   streaming tool-use loop in the page with the same seven tools as the MCP
+   server, implemented in JavaScript over the loaded data and the wasm
+   interpreter. Requests go straight from the browser to the API with the
+   user's key; nothing passes through the site's host. The SDK is loaded from
+   esm.sh at a pinned version only when that page is opened, so the rest of the
+   site has no third-party runtime dependency.
 
 ## Conventions
 

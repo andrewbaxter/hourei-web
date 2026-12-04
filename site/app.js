@@ -20,6 +20,8 @@ const T = {
     mcpUrl: "サーバー URL", mcpHosted: "ホスト版に接続", mcpLocal: "ローカルで実行", mcpLocalIntro: "リポジトリをビルドし、stdio で起動します。",
     mcpClaudeDesktop: "Claude Desktop / claude.ai: 設定 → コネクタ → カスタムコネクタを追加 → 上の URL を貼り付け。",
     mcpOther: "その他のクライアント: 以下の設定を貼り付け。", copy: "コピー",
+    ai: "AI アシスタント (自分のキーで)", aiIntro: "Anthropic API キーを入力すると、このページから直接 Claude を呼び出します。キーはタブを閉じるまでだけ保持され、ツール（検索・条文・判定）はすべてブラウザ内で実行されます。利用料金はご自身のキーに課金されます。",
+    aiPlaceholder: "質問を入力（Ctrl+Enter で送信）", send: "送信", you: "あなた", aiNoKey: "API キーを入力してください。",
     instrumentKinds: { constitution: "憲法", act: "法律", cabinetOrder: "政令", ordinance: "府省令", rule: "規則", publicNotice: "告示", localOrdinance: "条例", adminGuidance: "行政指導", caseLaw: "判例" },
   },
   en: {
@@ -38,6 +40,8 @@ const T = {
     mcpUrl: "Server URL", mcpHosted: "Connect to the hosted server", mcpLocal: "Run locally", mcpLocalIntro: "Build the repository and start it over stdio.",
     mcpClaudeDesktop: "Claude Desktop / claude.ai: Settings → Connectors → Add custom connector → paste the URL above.",
     mcpOther: "Other clients: paste this configuration.", copy: "copy",
+    ai: "AI assistant (bring your own key)", aiIntro: "Enter an Anthropic API key and Claude is called directly from this page. The key lives only until the tab closes; the tools (search, provisions, evaluation) all run in the browser. Usage is billed to your key.",
+    aiPlaceholder: "Ask a question (Ctrl+Enter to send)", send: "Send", you: "You", aiNoKey: "Enter an API key first.",
     instrumentKinds: { constitution: "Constitution", act: "Act", cabinetOrder: "Cabinet Order", ordinance: "Ordinance", rule: "Rule", publicNotice: "Public Notice", localOrdinance: "Local Ordinance", adminGuidance: "Administrative guidance", caseLaw: "Case law" },
   },
 };
@@ -110,6 +114,9 @@ function route() {
   } else if (parts[0] === "decl" && parts[1]) {
     crumbs.push([declHref(parts[1]), shortName(parts[1])]);
     go(Promise.resolve(viewDecl(parts[1])));
+  } else if (parts[0] === "ai") {
+    crumbs.push(["#/ai", t("ai")]);
+    go(import("./ai.js").then((m) => m.view({ state, law, t }, el)));
   } else if (parts[0] === "mcp") {
     crumbs.push(["#/mcp", t("mcp")]);
     go(Promise.resolve(viewMcp()));
@@ -146,7 +153,7 @@ function viewIndex() {
     el("p", { class: "muted" }, `${state.index.decls} ${t("decls")}, ${state.index.vectors} ${t("vectors")}`),
     el("h2", {}, t("rules")),
     el("ul", {}, rules),
-    el("p", {}, el("a", { href: "#/mcp" }, t("mcp"))));
+    el("p", {}, el("a", { href: "#/ai" }, t("ai")), " · ", el("a", { href: "#/mcp" }, t("mcp"))));
 }
 
 // ---- MCP install --------------------------------------------------------

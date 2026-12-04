@@ -64,3 +64,8 @@ svg.graph .center rect { stroke: var(--accent); stroke-width: 2; }
 .result.true { background: var(--true); } .result.false { background: var(--false); }
 .result h3 { margin: 0 0 .3rem 0; }
 button.small { font: inherit; font-size: .8rem; padding: 0 .5rem; cursor: pointer; }
+
+.chat { border: 1px solid var(--line); border-radius: 4px; padding: .5rem; min-height: 8rem; max-height: 60vh; overflow-y: auto; }
+.msg { margin: .4rem 0; } .msg .body { white-space: pre-wrap; } .msg.user .body { color: var(--accent); }
+.tool { font-size: .8rem; margin-left: 1rem; }
+.ai textarea { font: inherit; width: 100%; max-width: 48rem; }
