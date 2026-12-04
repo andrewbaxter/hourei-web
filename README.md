@@ -6,8 +6,8 @@ environment is the single source of truth; the explorer, forms, translations and
 progress reports are all derived from it by export.
 
 Status: library, first encoding (Banking Act, Chapter 7-6 registration rules),
-IR export, Rust interpreter checked against Lean, static explorer with forms.
-MCP server and agent pipeline are not started yet.
+IR export, Rust interpreter checked against Lean, static explorer with forms,
+MCP server (stdio and HTTP). Browser AI and the agent pipeline are not started.
 
 ## Layout
 
@@ -30,6 +30,7 @@ crates/
   eval/               IR interpreter (partial inputs → needed inputs), forms, vector check
   cli/                `horei`: check-vectors, list, form, eval, site
   wasm/               browser bindings (wasm-bindgen)
+  server/             `horei-server`: MCP over stdio or HTTP (htwrap), static host for the site
 site/                 static explorer (index.html, app.js, style.css); data/ and pkg/ are generated
 snapshots/<lawId>/    pinned e-Gov XML the encodings were written against
 flake.nix             Lean toolchain, crane builds (native and wasm staged separately), checks, site
@@ -60,6 +61,17 @@ flake.nix             Lean toolchain, crane builds (native and wasm staged separ
    definitions, declaration pages with source, dependency graph and a form that
    evaluates the rule in the browser through wasm. UI follows the browser
    locale (English or Japanese) and falls back to Japanese.
+
+7. **MCP.** `horei-server` exposes the corpus to AI assistants: `list_laws`,
+   `list_rules`, `search` (statute text and declarations), `get_provision`,
+   `get_declaration`, `get_form`, `evaluate`, plus each law as a resource. It
+   reads the directory `horei site` writes, so hosted and local servers see
+   exactly what the explorer shows. `mcp-stdio` is for local clients; `serve`
+   answers MCP at `/mcp` (streamable HTTP, stateless) and serves the explorer
+   from `--static`. The explorer's "AI integration" page carries VS Code and
+   Cursor install links, the Claude Code command and a config snippet for the
+   hosted URL. No database yet: the corpus fits in memory, and search is a
+   scan; `good-ormning` comes in when there is state to keep.
 
 ## Conventions
 
@@ -115,6 +127,8 @@ cargo run -p horei -- site       # site/data from snapshots/ and the corpus
 wasm-bindgen --target web --out-dir site/pkg --out-name horei \
   "$(cargo metadata --format-version 1 | jq -r .target_directory)/wasm32-unknown-unknown/release/horei_wasm.wasm"
 python3 -m http.server -d site   # open http://localhost:8000/
+cargo run -p horei-server -- --data site/data serve --static site   # same, plus MCP at /mcp
+cargo run -p horei-server -- --data site/data mcp-stdio             # for local MCP clients
 ```
 
 Or all at once: `nix build .#site` produces the deployable directory, and

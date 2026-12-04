@@ -16,6 +16,10 @@ const T = {
     needed: "入力待ち", consulted: "参照した規定", unknown: "未入力", yes: "はい", no: "いいえ",
     none: "なし", some: "あり", add: "追加", remove: "削除", known: "入力する", count: "件",
     open: "不確定概念", delegated: "委任事項", defined: "定義語", back: "戻る",
+    mcp: "AI 連携 (MCP)", mcpIntro: "この法令コーパスを AI アシスタントから使うための MCP サーバー。検索・条文取得・Lean 定義の参照・規定の判定ができます。",
+    mcpUrl: "サーバー URL", mcpHosted: "ホスト版に接続", mcpLocal: "ローカルで実行", mcpLocalIntro: "リポジトリをビルドし、stdio で起動します。",
+    mcpClaudeDesktop: "Claude Desktop / claude.ai: 設定 → コネクタ → カスタムコネクタを追加 → 上の URL を貼り付け。",
+    mcpOther: "その他のクライアント: 以下の設定を貼り付け。", copy: "コピー",
     instrumentKinds: { constitution: "憲法", act: "法律", cabinetOrder: "政令", ordinance: "府省令", rule: "規則", publicNotice: "告示", localOrdinance: "条例", adminGuidance: "行政指導", caseLaw: "判例" },
   },
   en: {
@@ -30,6 +34,10 @@ const T = {
     needed: "Waiting for input", consulted: "Rules consulted", unknown: "unknown", yes: "yes", no: "no",
     none: "none", some: "present", add: "add", remove: "remove", known: "enter", count: "items",
     open: "open-textured", delegated: "delegated", defined: "defined", back: "back",
+    mcp: "AI integration (MCP)", mcpIntro: "An MCP server over this corpus lets an AI assistant search statutes, read provisions with citations, inspect the Lean, and evaluate rules.",
+    mcpUrl: "Server URL", mcpHosted: "Connect to the hosted server", mcpLocal: "Run locally", mcpLocalIntro: "Build the repository and start it over stdio.",
+    mcpClaudeDesktop: "Claude Desktop / claude.ai: Settings → Connectors → Add custom connector → paste the URL above.",
+    mcpOther: "Other clients: paste this configuration.", copy: "copy",
     instrumentKinds: { constitution: "Constitution", act: "Act", cabinetOrder: "Cabinet Order", ordinance: "Ordinance", rule: "Rule", publicNotice: "Public Notice", localOrdinance: "Local Ordinance", adminGuidance: "Administrative guidance", caseLaw: "Case law" },
   },
 };
@@ -102,6 +110,9 @@ function route() {
   } else if (parts[0] === "decl" && parts[1]) {
     crumbs.push([declHref(parts[1]), shortName(parts[1])]);
     go(Promise.resolve(viewDecl(parts[1])));
+  } else if (parts[0] === "mcp") {
+    crumbs.push(["#/mcp", t("mcp")]);
+    go(Promise.resolve(viewMcp()));
   } else if (parts[0] === "form" && parts[1]) {
     crumbs.push([declHref(parts[1]), shortName(parts[1])], [location.hash, t("form")]);
     go(Promise.resolve(viewForm(parts[1])));
@@ -134,7 +145,43 @@ function viewIndex() {
     el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, t("laws")), el("th"), el("th", {}, "e-Gov"), el("th", {}, t("coverage")), el("th", {}, t("decls")))), el("tbody", {}, rows)),
     el("p", { class: "muted" }, `${state.index.decls} ${t("decls")}, ${state.index.vectors} ${t("vectors")}`),
     el("h2", {}, t("rules")),
-    el("ul", {}, rules));
+    el("ul", {}, rules),
+    el("p", {}, el("a", { href: "#/mcp" }, t("mcp"))));
+}
+
+// ---- MCP install --------------------------------------------------------
+
+function viewMcp() {
+  const url = el("input", { type: "url", size: "60", value: new URL("mcp", location.href.split("#")[0]).toString() });
+  const out = el("div", {}, el("h1", {}, t("mcp")), el("p", {}, t("mcpIntro")));
+  const links = el("p");
+  const config = el("pre");
+  const copyBtn = (text) => { const b = el("button", { class: "small", type: "button" }, t("copy")); b.addEventListener("click", () => navigator.clipboard.writeText(text())); return b; };
+  const render = () => {
+    const u = url.value.trim();
+    const vscode = `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: "horei", type: "http", url: u }))}`;
+    const cursor = `cursor://anysphere.cursor-deeplink/mcp/install?name=horei&config=${btoa(JSON.stringify({ url: u }))}`;
+    const claudeCode = `claude mcp add --transport http horei ${u}`;
+    links.replaceChildren(
+      el("a", { class: "lean-btn cited", href: vscode }, "VS Code"), " ",
+      el("a", { class: "lean-btn cited", href: cursor }, "Cursor"), " ",
+      el("code", {}, claudeCode), " ", copyBtn(() => claudeCode));
+    config.textContent = JSON.stringify({ mcpServers: { horei: { type: "http", url: u } } }, null, 2);
+  };
+  url.addEventListener("input", render);
+  render();
+  const local = JSON.stringify({ mcpServers: { horei: { command: "horei-server", args: ["--data", "/path/to/site/data", "mcp-stdio"] } } }, null, 2);
+  out.append(
+    el("h2", {}, t("mcpHosted")),
+    el("p", {}, el("label", {}, t("mcpUrl"), " ", url)),
+    links,
+    el("p", { class: "muted" }, t("mcpClaudeDesktop")),
+    el("p", { class: "muted" }, t("mcpOther")), config,
+    el("h2", {}, t("mcpLocal")),
+    el("p", { class: "muted" }, t("mcpLocalIntro")),
+    el("pre", {}, "nix build .#horei   # or: cargo build -p horei-server\ncargo run -p horei -- site    # writes site/data\nhorei-server --data site/data mcp-stdio"),
+    el("pre", {}, local));
+  return out;
 }
 
 // ---- statute ------------------------------------------------------------

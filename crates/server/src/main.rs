@@ -1,0 +1,81 @@
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+mod http;
+mod mcp;
+
+#[derive(Parser)]
+#[command(
+    name = "horei-server",
+    about = "MCP server and static host for the Horei corpus"
+)]
+struct Cli {
+    /// Directory written by `horei site` (corpus.json, index.json, law/).
+    #[arg(long, env = "HOREI_DATA", default_value = "site/data")]
+    data: PathBuf,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// MCP over stdio (one JSON-RPC message per line), for local clients.
+    McpStdio,
+    /// HTTP: MCP at /mcp (streamable HTTP, stateless) and, if --static is given,
+    /// the explorer's files everywhere else.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        listen: String,
+        /// Directory with index.html, app.js, pkg/ and data/ (the `site` package).
+        #[arg(long = "static")]
+        static_dir: Option<PathBuf>,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let service = Arc::new(
+        mcp::Service::load(&cli.data).with_context(|| format!("loading {}", cli.data.display()))?,
+    );
+    match cli.cmd {
+        Cmd::McpStdio => stdio(&service),
+        Cmd::Serve { listen, static_dir } => tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?
+            .block_on(http::serve(service, &listen, static_dir)),
+    }
+}
+
+fn stdio(service: &mcp::Service) -> Result<()> {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(m) => m,
+            Err(e) => {
+                let r = serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":e.to_string()}});
+                writeln!(out, "{r}")?;
+                out.flush()?;
+                continue;
+            }
+        };
+        let replies: Vec<serde_json::Value> = match &msg {
+            serde_json::Value::Array(batch) => {
+                batch.iter().filter_map(|m| service.handle(m)).collect()
+            }
+            m => service.handle(m).into_iter().collect(),
+        };
+        for r in replies {
+            writeln!(out, "{r}")?;
+        }
+        out.flush()?;
+    }
+    Ok(())
+}
