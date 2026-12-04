@@ -11,7 +11,9 @@
     };
     # The law: Lean encodings (its packages.corpus is the export), snapshots,
     # and the horei-api / horei-eval crates, used by path from laws/. This one
-    # pin decides both the corpus and the interpreter.
+    # pin decides both the corpus and the interpreter. The repository is
+    # SHA-256; the github: fetcher goes through GitHub's API and takes its
+    # 64-digit commit IDs as they are (the git fetcher could not open it).
     hourei = {
       url = "github:andrewbaxter/hourei";
       inputs.nixpkgs.follows = "nixpkgs";

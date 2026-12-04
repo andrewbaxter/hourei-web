@@ -45,7 +45,9 @@ jobs:
       # The pinned hourei corpus builds (its own CI checks the Lean side), the
       # CLI, server and explorer tests pass, the site and image build, and the
       # deployment graph tests pass (mocks, fake GCS, local registry push).
-      - run: nix flake check -L
+      # `path:.`: the repository is SHA-256, which nix's git fetcher (libgit2)
+      # cannot open.
+      - run: nix flake check -L path:.
 
   site:
     needs: check
@@ -57,7 +59,7 @@ jobs:
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
-      - run: nix build -L .#site
+      - run: nix build -L path:.#site
       # Coverage metrics live in index.json inside the site, never in the repo.
       - uses: actions/upload-artifact@v4
         with:
@@ -83,7 +85,7 @@ jobs:
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
-      - run: nix build -L .#providers .#image .#horei-deploy -o out
+      - run: nix build -L path:.#providers path:.#image path:.#horei-deploy -o out
       # GitHub's OIDC token, exchanged through workload identity federation
       # for hourei-ci: a credentials file (GOOGLE_APPLICATION_CREDENTIALS, read
       # by the state store and the provider) and an access token (image push).
@@ -153,7 +155,7 @@ jobs:
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
-      - run: nix build -L .#providers .#image .#horei-deploy -o out
+      - run: nix build -L path:.#providers path:.#image path:.#horei-deploy -o out
       # GitHub's OIDC token, exchanged through workload identity federation
       # for hourei-ci: a credentials file (GOOGLE_APPLICATION_CREDENTIALS, read
       # by the state store and the provider) and an access token (image push).

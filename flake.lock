@@ -49,13 +49,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1796401580,
-        "narHash": "sha256-qP5dawR6owg5a+sKaobT4b/mbQ16bRhSFoeC6cZeu+s=",
-        "ref": "refs/heads/main",
-        "rev": "df802eb8c4c8960ef0a19f207e0e31a5c0aa862a",
-        "revCount": 18,
-        "type": "git",
-        "url": "file:///mnt/home-dev/r/finapi/hourei"
+        "lastModified": 1796403039,
+        "narHash": "sha256-cbEnImCMjKFsRLRRQgg30AWhQUp2LVCB4Ud+eHVjx5Q=",
+        "path": "/mnt/home-dev/r/finapi/hourei",
+        "type": "path"
       },
       "original": {
         "owner": "andrewbaxter",

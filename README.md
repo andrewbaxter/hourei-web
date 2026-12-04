@@ -12,8 +12,13 @@ assistant in the browser, and the Cloud Run deployment serving them at
 `horei-eval` crates are path dependencies under `laws/`, which nix builds fill
 from the input and the dev shell symlinks to it. One pin, `flake.lock`, decides
 both the corpus and the interpreter, so they cannot drift apart. To work
-against a local checkout: `nix develop --override-input hourei git+file://$PWD/../hourei`
+against a local checkout: `nix develop path:. --override-input hourei path:$PWD/../hourei`
 (or point the `laws` symlink at it by hand).
+
+Both repositories use SHA-256 object IDs. Nix's git fetcher (libgit2) cannot
+open SHA-256 repositories, so every flake reference here is `path:.` (which
+also copies untracked files; the builds take only what they name). The
+`hourei` input is `github:`, which goes through GitHub's API instead.
 
 ## Layout
 
@@ -70,7 +75,7 @@ flake.nix             crane builds (native, wasm, deploy staged separately), che
    site has no third-party runtime dependency.
 
 4. **Deployment** (`crates/deploy`). The explorer and the MCP endpoint are one
-    Cloud Run service running `horei-server` from the image `nix build .#image`
+    Cloud Run service running `horei-server` from the image `nix build path:.#image`
     produces (`horei-server --static site` plus `/mcp`). The infrastructure is
     an [adastra](https://github.com/andrewbaxter/adastra) graph: the Cloud Run,
     Artifact Registry and IAM APIs, a Docker repository, the pushed image, a
@@ -117,7 +122,7 @@ flake.nix             crane builds (native, wasm, deploy staged separately), che
     the Cloud Run, Artifact Registry and IAM APIs in the project; Cloud Run
     pulls from Artifact Registry only.
     Costs are kept down without a CDN: the service scales to zero and is
-    capped at `--max-instances` (default 3); `nix build .#site` puts every
+    capped at `--max-instances` (default 3); `nix build path:.#site` puts every
     asset except `index.html` under `_/<content hash>/` and writes brotli and
     gzip copies next to each compressible file, and `horei-server` serves
     `_/` as `immutable` for a year, everything else with `no-cache` and an
@@ -128,7 +133,7 @@ flake.nix             crane builds (native, wasm, deploy staged separately), che
 ## Build
 
 ```sh
-nix develop                      # Rust with wasm target, wasm-bindgen; links laws/ and exports HOREI_CORPUS
+nix develop path:.               # Rust with wasm target, wasm-bindgen; links laws/ and exports HOREI_CORPUS
 cargo test                       # explorer, server, CLI (interpreter vs vectors needs HOREI_CORPUS)
 cargo run -p horei -- check-vectors
 cargo run -p horei -- form '«銀行法».«登録拒否事由»'
@@ -142,7 +147,7 @@ cargo run -p horei-server -- --data site/data serve --static site   # same, plus
 cargo run -p horei-server -- --data site/data mcp-stdio             # for local MCP clients
 ```
 
-Deploying (the dev shell sets `HOREI_PROVIDERS`; outside it, `nix build .#providers`
+Deploying (the dev shell sets `HOREI_PROVIDERS`; outside it, `nix build path:.#providers`
 and point `HOREI_PROVIDERS` at the result, or symlink it to `deploy/providers`):
 
 ```sh
@@ -150,7 +155,7 @@ and point `HOREI_PROVIDERS` at the result, or symlink it to `deploy/providers`):
 # GOOGLE_APPLICATION_CREDENTIALS); the provider and the image push use a token.
 export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token)
 export HOREI_GCP_PROJECT=P HOREI_STATE_BUCKET=B HOREI_STATE_KEY=prefix/state   # bucket must exist
-nix build .#image .#horei-deploy -o out               # out = the image archive, out-1/bin/horei-deploy
+nix build path:.#image path:.#horei-deploy -o out               # out = the image archive, out-1/bin/horei-deploy
 out-1/bin/horei-deploy --image "$(readlink -f out)" diff
 out-1/bin/horei-deploy --image "$(readlink -f out)" apply
 out-1/bin/horei-deploy url
@@ -163,11 +168,11 @@ runs a public image instead of pushing one, and `--state-file state.json` keeps
 the state locally. `cargo test -p horei-deploy` covers the graph with mock
 resources and the sanitized round trip; with `fake-gcs-server`, `registry`
 (distribution) and `skopeo` on PATH (the dev shell) it also exercises the GCS
-store and, given `HOREI_TEST_IMAGE=$(nix build .#image --print-out-paths)`,
+store and, given `HOREI_TEST_IMAGE=$(nix build path:.#image --print-out-paths)`,
 pushes the real image into a throwaway local registry.
 
-Or all at once: `nix build .#site` produces the deployable directory, and
-`nix flake check` runs the explorer and server tests, the deployment tests,
+Or all at once: `nix build path:.#site` produces the deployable directory, and
+`nix flake check path:.` runs the explorer and server tests, the deployment tests,
 clippy and fmt (the Lean build and the differential tests run in hourei). CI uploads the site (with coverage metrics in
 `data/index.json`) as a build artifact, comments the deployment diff on pull
 requests, and on `main` applies to production and commits the sanitized state;
