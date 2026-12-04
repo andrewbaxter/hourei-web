@@ -109,7 +109,7 @@
         # The static explorer: assets, generated statute data, wasm interpreter.
         site = pkgs.runCommand "horei-site" { nativeBuildInputs = [ horei ]; } ''
           mkdir -p $out
-          cp ${./site}/index.html ${./site}/app.js ${./site}/style.css $out/
+          cp ${./site}/index.html ${./site}/app.js ${./site}/ai.js ${./site}/style.css $out/
           cp -r ${horeiWasm}/pkg $out/pkg
           horei --corpus ${leanCheck}/corpus.json site --snapshots ${./snapshots} --out $out/data
         '';
@@ -134,7 +134,7 @@
             cargoArtifacts = nativeDeps;
             cargoClippyExtraArgs = "--all-targets -- --deny warnings";
           });
-          fmt = craneLib.cargoFmt (nativeArgs // { pname = "horei-fmt"; });
+          fmt = craneLib.cargoFmt (nativeArgs // { pname = "horei-fmt"; cargoExtraArgs = ""; });
         };
 
         devShells.default = pkgs.mkShell {
