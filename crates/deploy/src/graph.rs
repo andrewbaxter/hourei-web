@@ -24,6 +24,9 @@ pub struct Config {
     /// Cloud Run service name, also the Artifact Registry repository name.
     pub name: String,
     pub image: ImageSource,
+    /// Upper bound on running instances, so a traffic spike or abuse cannot
+    /// run up the bill; the service still scales to zero when idle.
+    pub max_instances: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +159,12 @@ pub fn graph(cfg: &Config) -> Graph {
         name: cfg.name.as_str().into(),
         template: Field::list([BuildGoogleCloudRunV2ServiceInputsTemplate {}
             .build()
+            .set_scaling(Field::list([
+                BuildGoogleCloudRunV2ServiceInputsTemplateScaling {}
+                    .build()
+                    .set_min_instance_count(0.0)
+                    .set_max_instance_count(cfg.max_instances as f64),
+            ]))
             .set_containers(Field::list([
                 BuildGoogleCloudRunV2ServiceInputsTemplateContainers { image }
                     .build()

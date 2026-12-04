@@ -21,6 +21,7 @@ fn cfg(archive: &str) -> Config {
         region: "asia-northeast1".into(),
         name: "horei".into(),
         image: ImageSource::Archive(archive.into()),
+        max_instances: 3,
     }
 }
 

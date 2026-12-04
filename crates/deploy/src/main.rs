@@ -37,6 +37,9 @@ struct Cli {
     /// Cloud Run region.
     #[arg(long, env = "HOREI_GCP_REGION", default_value = "asia-northeast1")]
     region: String,
+    /// Most Cloud Run instances to run at once (cost cap; idle is zero).
+    #[arg(long, env = "HOREI_MAX_INSTANCES", default_value_t = 3)]
+    max_instances: u32,
     /// Service name (also the Artifact Registry repository).
     #[arg(long, env = "HOREI_SERVICE", default_value = "horei")]
     name: String,
@@ -163,6 +166,7 @@ async fn main() -> Result<()> {
         region: cli.region.clone(),
         name: cli.name.clone(),
         image,
+        max_instances: cli.max_instances,
     };
 
     let store = match &cli.state_file {

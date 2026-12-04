@@ -136,11 +136,36 @@
           '';
         });
         # The static explorer: assets, generated statute data, wasm interpreter.
-        site = pkgs.runCommand "horei-site" { nativeBuildInputs = [ horei ]; } ''
-          mkdir -p $out
-          cp ${./site}/index.html ${./site}/index_test.html ${./site}/style.js ${./site}/style_test.js ${./site}/style_export.d.ts ${./site}/ai.js $out/
-          cp -r ${horeiWasm}/pkg $out/pkg
-          horei --corpus ${leanCheck}/corpus.json site --snapshots ${./snapshots} --out $out/data
+        # Everything but index.html lives under `_/<content hash>/`, which the
+        # server caches forever; index.html (revalidated by ETag) points there,
+        # so a deploy changes the URLs instead of relying on expiry.
+        # Compressible files get brotli and gzip copies the server picks from
+        # Accept-Encoding, so it never compresses at request time.
+        site = pkgs.runCommand "horei-site" { nativeBuildInputs = [ horei pkgs.brotli pkgs.gzip ]; } ''
+          mkdir assets
+          cp ${./site}/index_test.html ${./site}/style.js ${./site}/style_test.js ${./site}/style_export.d.ts ${./site}/ai.js assets/
+          cp -r ${horeiWasm}/pkg assets/pkg
+          chmod -R u+w assets
+          horei --corpus ${leanCheck}/corpus.json site --snapshots ${./snapshots} --out assets/data
+          H=$(cd assets && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+          mkdir -p $out/_
+          mv assets $out/_/$H
+          ln -s _/$H/data $out/data
+          cp ${./site}/index.html $out/index.html
+          chmod u+w $out/index.html
+          substituteInPlace $out/index.html \
+            --replace-fail 'window.HOREI_ASSETS = "";' "window.HOREI_ASSETS = \"_/$H/\";" \
+            --replace-fail 'src="style.js"' "src=\"_/$H/style.js\"" \
+            --replace-fail 'src="ai.js"' "src=\"_/$H/ai.js\"" \
+            --replace-fail '"./pkg/' "\"./_/$H/pkg/"
+          find $out -type f \( -name '*.html' -o -name '*.js' -o -name '*.json' -o -name '*.wasm' -o -name '*.css' -o -name '*.svg' -o -name '*.ts' \) -print0 |
+            while IFS= read -r -d "" f; do
+              brotli -q 11 -k -o "$f.br" "$f"
+              gzip -9 -n -k "$f"
+              for c in "$f.br" "$f.gz"; do
+                [ "$(stat -c %s "$c")" -lt "$(stat -c %s "$f")" ] || rm "$c"
+              done
+            done
         '';
         # The container Cloud Run runs: horei-server serving the explorer and
         # MCP at /mcp. Pushed by horei-deploy; the tag is the store hash.

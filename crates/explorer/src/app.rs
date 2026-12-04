@@ -517,7 +517,7 @@ impl Data {
         if let Some(l) = self.laws.borrow().get(law_id) {
             return Ok(l.clone());
         }
-        let text = js::fetch_text(&format!("data/law/{law_id}.json")).await?;
+        let text = js::fetch_text(&js::asset(&format!("data/law/{law_id}.json"))).await?;
         let v: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let rc = Rc::new(v);
         self.laws
@@ -752,8 +752,8 @@ pub async fn main() {
 }
 
 async fn load() -> Result<Data, JsValue> {
-    let index_text = js::fetch_text("data/index.json").await?;
-    let corpus_text = js::fetch_text("data/corpus.json").await?;
+    let index_text = js::fetch_text(&js::asset("data/index.json")).await?;
+    let corpus_text = js::fetch_text(&js::asset("data/corpus.json")).await?;
     let index: Json =
         serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;

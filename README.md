@@ -157,6 +157,14 @@ flake.nix             Lean toolchain, crane builds (native, wasm, deploy staged 
     `<project>-tfstate`, created by `horei-deploy bootstrap`). The organization
     policy `gcp.restrictServiceUsage` must allow `artifactregistry.googleapis.com`
     in the target project; Cloud Run pulls from Artifact Registry only.
+    Costs are kept down without a CDN: the service scales to zero and is
+    capped at `--max-instances` (default 3); `nix build .#site` puts every
+    asset except `index.html` under `_/<content hash>/` and writes brotli and
+    gzip copies next to each compressible file, and `horei-server` serves
+    `_/` as `immutable` for a year, everything else with `no-cache` and an
+    ETag (so `index.html` is a 304 until a deploy changes it), picking the
+    precompressed copy from `Accept-Encoding`. A cold visit transfers about a
+    tenth of the uncompressed size; a repeat visit, one revalidation.
 
 ## Conventions
 

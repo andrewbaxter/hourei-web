@@ -131,6 +131,17 @@ pub fn text_node(s: &str) -> El {
     .root
 }
 
+/// URL of a site asset. The nix build moves assets under a content-hashed
+/// prefix (`_/<hash>/`, cached forever) and sets `window.HOREI_ASSETS` to it in
+/// `index.html`; unset or empty when the site is served as checked in.
+pub fn asset(path: &str) -> String {
+    let base = js_sys::Reflect::get(&window(), &JsValue::from_str("HOREI_ASSETS"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    format!("{base}{path}")
+}
+
 pub async fn fetch_text(url: &str) -> Result<String, JsValue> {
     let resp = wasm_bindgen_futures::JsFuture::from(window().fetch_with_str(url)).await?;
     let resp: web_sys::Response = resp.dyn_into()?;
