@@ -10,8 +10,8 @@ name = "horei-server"
 path = "src/main.rs"
 
 [dependencies]
-horei-api = { path = "../api" }
-horei-eval = { path = "../eval" }
+horei-api = { path = "../../laws/crates/api" }
+horei-eval = { path = "../../laws/crates/eval" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

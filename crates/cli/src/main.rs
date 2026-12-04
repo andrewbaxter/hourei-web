@@ -17,7 +17,7 @@ struct Cli {
     #[arg(
         long,
         env = "HOREI_CORPUS",
-        default_value = "lean/.lake/build/corpus.json"
+        default_value = "laws/lean/.lake/build/corpus.json"
     )]
     corpus: PathBuf,
     #[command(subcommand)]
@@ -34,7 +34,7 @@ enum Cmd {
     Form { rule: String },
     /// Generate the static explorer's data directory from snapshots and the corpus.
     Site {
-        #[arg(long, default_value = "snapshots")]
+        #[arg(long, default_value = "laws/snapshots")]
         snapshots: PathBuf,
         #[arg(long, default_value = "site/data")]
         out: PathBuf,

@@ -1,5 +1,5 @@
 {
-  description = "Japanese law encoded in Lean, with tooling to explore and evaluate it";
+  description = "Explorer, MCP server and deployment for the hourei Lean corpus";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -9,9 +9,19 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The law: Lean encodings (its packages.corpus is the export), snapshots,
+    # and the horei-api / horei-eval crates, used by path from laws/. This one
+    # pin decides both the corpus and the interpreter.
+    hourei = {
+      url = "github:andrewbaxter/hourei";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-utils.follows = "flake-utils";
+      inputs.crane.follows = "crane";
+      inputs.rust-overlay.follows = "rust-overlay";
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, crane, rust-overlay }:
+  outputs = { self, nixpkgs, flake-utils, crane, rust-overlay, hourei }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs {
@@ -30,23 +40,26 @@
         # manifest's member list cut down to match. Each build target (native
         # server/CLI, browser wasm) compiles exactly the crates it ships.
         # The full Cargo.lock is kept; cargo re-resolves the subset offline
-        # from the vendored dependencies.
+        # from the vendored dependencies. `laws/` is the hourei input's
+        # workspace (manifest and crates), where the path dependencies point.
         stageCrates = name: crates: pkgs.runCommand "horei-src-${name}" { } ''
-          mkdir -p $out/crates
+          mkdir -p $out/crates $out/laws
+          cp ${hourei}/Cargo.toml $out/laws/Cargo.toml
+          cp -r ${hourei}/crates $out/laws/crates
           cp ${./Cargo.lock} $out/Cargo.lock
           sed 's|^members = .*|members = [ ${lib.concatMapStringsSep ", " (c: "\\\"crates/${c}\\\"") crates} ]|' \
             ${./Cargo.toml} > $out/Cargo.toml
           ${lib.concatMapStrings (c: "cp -r ${./crates}/${c} $out/crates/${c}\n") crates}
         '';
 
-        allCrates = [ "api" "eval" "cli" "server" "agents" "explorer" "deploy" ];
-        nativeSrc = stageCrates "native" [ "api" "eval" "cli" "server" "agents" ];
+        allCrates = [ "cli" "server" "explorer" "deploy" ];
+        nativeSrc = stageCrates "native" [ "cli" "server" ];
         deploySrc = stageCrates "deploy" [ "deploy" ];
         allSrc = stageCrates "all" allCrates;
         # The Google Terraform provider, pinned in nix/providers.nix; the deploy
         # crate reads its schema at build time and drives it at run time.
         providers = import ./nix/providers.nix { inherit pkgs; };
-        wasmSrc = stageCrates "wasm" [ "api" "eval" "explorer" ];
+        wasmSrc = stageCrates "wasm" [ "explorer" ];
 
         # Staged sources are derivations, so crane cannot read their manifests
         # at evaluation time; vendor from the committed lock and name things
@@ -106,19 +119,8 @@
         };
         wasmDeps = craneLib.buildDepsOnly (wasmArgs // { pname = "horei-wasm-deps"; });
 
-        leanCheck = pkgs.stdenv.mkDerivation {
-          name = "horei-lean-check";
-          src = ./lean;
-          nativeBuildInputs = [ pkgs.lean4 ];
-          buildPhase = ''
-            export HOME=$TMPDIR
-            lake build
-          '';
-          installPhase = ''
-            mkdir -p $out
-            cp .lake/build/corpus.json $out/
-          '';
-        };
+        corpus = hourei.packages.${system}.corpus;
+        snapshots = "${hourei}/snapshots";
 
         horei = craneLib.buildPackage (nativeArgs // {
           cargoArtifacts = nativeDeps;
@@ -146,7 +148,7 @@
           cp ${./site}/index_test.html ${./site}/style.js ${./site}/style_test.js ${./site}/style_export.d.ts ${./site}/ai.js assets/
           cp -r ${horeiWasm}/pkg assets/pkg
           chmod -R u+w assets
-          horei --corpus ${leanCheck}/corpus.json site --snapshots ${./snapshots} --out assets/data
+          horei --corpus ${corpus}/corpus.json site --snapshots ${snapshots} --out assets/data
           H=$(cd assets && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
           mkdir -p $out/_
           mv assets $out/_/$H
@@ -188,16 +190,16 @@
           inherit horei site providers image;
           horei-wasm = horeiWasm;
           horei-deploy = horeiDeploy;
-          corpus = leanCheck;
+          inherit corpus;
         };
 
         checks = {
-          lean = leanCheck;
-          # Interpreter agrees with Lean on every #vector, and every rule has a form.
+          # The CLI and server tests (the interpreter against the corpus runs
+          # in hourei; here it checks the pinned corpus still loads and runs).
           rust = craneLib.cargoTest (nativeArgs // {
             pname = "horei-rust-check";
             cargoArtifacts = nativeDeps;
-            HOREI_CORPUS = "${leanCheck}/corpus.json";
+            HOREI_CORPUS = "${corpus}/corpus.json";
           });
           clippy = craneLib.cargoClippy (nativeArgs // {
             pname = "horei-clippy";
@@ -225,7 +227,6 @@
 
         devShells.default = pkgs.mkShell {
           packages = [
-            pkgs.lean4
             toolchain
             pkgs.wasm-bindgen-cli
             pkgs.typescript
@@ -237,9 +238,14 @@
             pkgs.jq
           ];
           HOREI_PROVIDERS = "${providers}";
+          HOREI_CORPUS = "${corpus}/corpus.json";
+          # laws/ is where the path dependencies point: the pinned input,
+          # unless it was pointed somewhere else (a local hourei checkout).
           shellHook = ''
-            echo "lean: $(lean --version 2>/dev/null || echo unavailable)"
-            echo "Lean project: ./lean   (lake build)    Rust: cargo test / nix flake check"
+            if [ ! -e laws ] || readlink laws | grep -q '^/nix/store/'; then
+              ln -sfn ${hourei} laws
+            fi
+            echo "laws -> $(readlink laws)   Rust: cargo test / nix flake check"
           '';
         };
       });

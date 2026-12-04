@@ -10,8 +10,8 @@ name = "horei"
 path = "src/main.rs"
 
 [dependencies]
-horei-api = { path = "../api" }
-horei-eval = { path = "../eval" }
+horei-api = { path = "../../laws/crates/api" }
+horei-eval = { path = "../../laws/crates/eval" }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }

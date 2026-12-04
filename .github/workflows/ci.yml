@@ -35,15 +35,15 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
           gc-max-store-size-linux: 4G
           purge: true
           purge-prefixes: nix-${{ runner.os }}-
           purge-created: 0
           purge-primary-key: never
-      # Lean corpus builds, #check_axioms / #check_decidable pass, linters are
-      # clean, the Rust interpreter agrees with Lean on every #vector, and the
+      # The pinned hourei corpus builds (its own CI checks the Lean side), the
+      # CLI, server and explorer tests pass, the site and image build, and the
       # deployment graph tests pass (mocks, fake GCS, local registry push).
       - run: nix flake check -L
 
@@ -55,7 +55,7 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
       - run: nix build -L .#site
       # Coverage metrics live in index.json inside the site, never in the repo.
@@ -81,7 +81,7 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
       - run: nix build -L .#providers .#image .#horei-deploy -o out
       # GitHub's OIDC token, exchanged through workload identity federation
@@ -151,7 +151,7 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix', 'lean/lake-manifest.json') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
       - run: nix build -L .#providers .#image .#horei-deploy -o out
       # GitHub's OIDC token, exchanged through workload identity federation

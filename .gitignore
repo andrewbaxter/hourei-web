@@ -1,13 +1,9 @@
-lean/.lake/
 result
 result-*
 *.pyc
 target/
 site/pkg/
 site/data/
-agents/state.json
-agents/transcripts/
-agents/work/
 
 # credentials and deploy artifacts never belong in the repo
 /gcp-*.json
@@ -17,3 +13,6 @@ agents/work/
 errored-state-*.json
 # Written by google-github-actions/auth into the workspace.
 gha-creds-*.json
+
+# The hourei input (or a local checkout), linked by the dev shell.
+/laws
