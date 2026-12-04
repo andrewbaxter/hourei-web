@@ -14,9 +14,12 @@ permissions:
 # creates or updates the Cloud Run service and the domain. Pull requests get
 # its diff against the sanitized production state, which builds nothing.
 #
-# Every nix store path (Lean, cargo dependencies, the pinned Terraform
-# provider, the container image) is cached between runs; the key changes with
-# the lock files so a stale cache is still a valid starting point.
+# Caching: Magic Nix Cache serves the GitHub Actions cache as a nix
+# substituter. Every store path a run builds (Lean, cargo dependencies, the
+# pinned Terraform provider, the checks, the image) is uploaded, and a later
+# run fetches only the paths it needs, so a pull request's diff pulls just
+# horei-deploy. Paths from cache.nixos.org are not stored. If the cache is
+# unavailable or rate-limited, nix builds instead; runs get slower, not wrong.
 env:
   NIX_CONFIG: experimental-features = nix-command flakes
   # Production. None of these are secrets: CI authenticates through GitHub's
@@ -47,10 +50,12 @@ jobs:
       # (libgit2) cannot open.
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
-      - uses: nix-community/cache-nix-action@v6
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          # Only the GitHub Actions cache. FlakeHub would otherwise be tried
+          # with the job's OIDC token (id-token: write is there for GCP).
+          use-gha-cache: true
+          use-flakehub: false
       # GitHub's OIDC token, exchanged through workload identity federation
       # for hourei-ci: a credentials file (GOOGLE_APPLICATION_CREDENTIALS, read
       # by the state store and the provider) and an access token (image push).
@@ -80,15 +85,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
-      - uses: nix-community/cache-nix-action@v6
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'nix/providers.nix') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
-          gc-max-store-size-linux: 4G
-          purge: true
-          purge-prefixes: nix-${{ runner.os }}-
-          purge-created: 0
-          purge-primary-key: never
+          # Only the GitHub Actions cache. FlakeHub would otherwise be tried
+          # with the job's OIDC token (id-token: write is there for GCP).
+          use-gha-cache: true
+          use-flakehub: false
       - id: auth
         uses: google-github-actions/auth@v2
         with:

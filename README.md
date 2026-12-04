@@ -88,7 +88,7 @@ flake.nix             crane builds (native, wasm, deploy staged separately), che
     Terraform provider through exterra; `nix/providers.nix` pins the provider
     by version and checksum and the deploy crate's `build.rs` reads its schema
     to generate typed node builders, so the provider is fetched once and cached
-    like any other store path (in CI the whole nix store is cached between
+    like any other store path (in CI every built store path is cached between
     runs). Builds are resources too (`nix.rs`): `horei-deploy` evaluates the
     flake's `image` and `deploy-checks` (all of `checks`) without building,
     and each derivation is an input of the node that builds it, so the graph
