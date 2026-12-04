@@ -97,7 +97,8 @@ flake.nix             Lean toolchain, crane builds (native and wasm staged separ
    where it is narrower or broader than the statute, saved with the transcript
    for the human reviewer. Failed attempts are rolled out of the tree. There is
    no official Rust SDK, so the Messages API is called over plain HTTP.
-   `--fake-response FILE` exercises the loop without a key.
+   `--fake-response FILE` exercises the loop without a key; `queue <lawId>`
+   works through every article with unencoded elements, largest first.
 
 ## Conventions
 
