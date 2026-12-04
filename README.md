@@ -12,7 +12,7 @@ assistant in the browser, and the Cloud Run deployment serving them at
 `horei-eval` crates are path dependencies under `laws/`, which nix builds fill
 from the input and the dev shell symlinks to it. One pin, `flake.lock`, decides
 both the corpus and the interpreter, so they cannot drift apart. To work
-against a local checkout: `nix develop --override-input hourei path:../hourei`
+against a local checkout: `nix develop --override-input hourei git+file://$PWD/../hourei`
 (or point the `laws` symlink at it by hand).
 
 ## Layout
