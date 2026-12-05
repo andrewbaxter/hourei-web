@@ -57,12 +57,17 @@ type Listener = Closure<dyn FnMut(web_sys::Event)>;
 thread_local! {
     /// Closures attached during the current page; dropped when the page changes.
     static PAGE_CLOSURES: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
+    static LAST_PAGE_CLOSURES: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
     /// Closures that live as long as the app.
     static APP_CLOSURES: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn clear_page_closures() {
-    PAGE_CLOSURES.with(|c| c.borrow_mut().clear());
+    // The previous page's closures outlive it by one page: a control that
+    // navigates is still running its handler, and may get one more event
+    // (a date input reports a change as it is removed).
+    let old = PAGE_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    LAST_PAGE_CLOSURES.with(|c| *c.borrow_mut() = old);
 }
 
 /// Attach a listener whose closure lives until the next page.
