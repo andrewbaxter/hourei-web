@@ -49,14 +49,14 @@
         ]
       },
       "locked": {
-        "lastModified": 1796458377,
-        "narHash": "sha256-NkWUA/dOOnnPUxVr4pYWcM2KoKGnW5PPtw/nT+ViQJk=",
+        "lastModified": 1796461098,
+        "narHash": "sha256-RIG2u4pKviQPDUD995Pu77GW5heT3O0lF9CIplJL+14=",
         "type": "tarball",
-        "url": "https://github.com/andrewbaxter/hourei/archive/cc008b9fc4dd3aadafbc64274a347516214f26bf03c545897e9835b013c918d7.tar.gz"
+        "url": "https://github.com/andrewbaxter/hourei/archive/6fa484bf70cbe75a9cfad26714b08f4a0f381fe5f1970a708b9be197419e36ae.tar.gz"
       },
       "original": {
         "type": "tarball",
-        "url": "https://github.com/andrewbaxter/hourei/archive/cc008b9fc4dd3aadafbc64274a347516214f26bf03c545897e9835b013c918d7.tar.gz"
+        "url": "https://github.com/andrewbaxter/hourei/archive/6fa484bf70cbe75a9cfad26714b08f4a0f381fe5f1970a708b9be197419e36ae.tar.gz"
       }
     },
     "nixpkgs": {
