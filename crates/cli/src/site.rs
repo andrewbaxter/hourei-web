@@ -4,10 +4,17 @@
 //! Output layout (under `--out`):
 //!
 //! ```text
-//! index.json          instruments with coverage counts, and unpinned instruments
+//! index.json          instruments with coverage counts, unpinned instruments,
+//!                     and the views (amendments, bills) the corpus has
 //! corpus.json         the Lean export, verbatim
 //! law/<lawId>.json    the statute as a tree of elements with coverage status
+//! view/<id>/…         index.json and law/ again, for the law as that view has it
 //! ```
+//!
+//! A view is the law from an amendment's 施行日, or with bills applied. Its
+//! statute text is the snapshot of the revision the view names. A bill has no
+//! e-Gov text, so its laws are shown over the enacted text and its citations
+//! are not checked.
 //!
 //! Coverage follows `tools/coverage.py`: an element is `cited` when a
 //! declaration cites it exactly, `covered` when an ancestor is cited, `partial`
@@ -104,6 +111,24 @@ pub struct IndexEntry {
     pub kind: Option<horei_api::SourceKind>,
     pub counts: BTreeMap<Status, usize>,
     pub decls: usize,
+    /// The text is the enacted revision's, standing in for a bill's: the
+    /// view changes this law but nobody has published the changed text.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub enacted_text: bool,
+}
+
+/// One state of the law other than the base, for the explorer's selector.
+#[derive(Debug, Clone, Serialize)]
+pub struct ViewEntry {
+    pub id: String,
+    pub source: String,
+    pub title: String,
+    pub date: Option<String>,
+    pub combines: Vec<String>,
+    /// Declarations that differ from the base, and tests that stopped holding.
+    pub changed: usize,
+    pub removed: usize,
+    pub failed: usize,
 }
 
 /// An instrument the corpus names without pinning a revision: the home of
@@ -124,6 +149,11 @@ pub struct IndexFile {
     pub unpinned: Vec<UnpinnedEntry>,
     pub decls: usize,
     pub vectors: usize,
+    /// In the top-level index: every view. In a view's index: empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<ViewEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<horei_api::Conflict>,
 }
 
 fn text_of(n: roxmltree::Node) -> String {
@@ -325,53 +355,91 @@ pub fn law_file(
     ))
 }
 
-/// Generate the whole data directory. Fails when a citation matches no element
-/// of its snapshot, since that means an encoding points at nothing.
-pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
-    let text =
-        std::fs::read_to_string(corpus).with_context(|| format!("reading {}", corpus.display()))?;
-    let export = Export::from_json(&text).context("corpus.json does not match horei-api")?;
-    std::fs::create_dir_all(out.join("law"))?;
-    std::fs::write(out.join("corpus.json"), &text)?;
+struct Snapshot {
+    path: std::path::PathBuf,
+    xml: String,
+    law_id: String,
+    revision_id: String,
+}
 
-    let mut entries = Vec::new();
-    let mut sources = Vec::new();
-    let mut problems = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut files: Vec<_> = walk_xml(snapshots)?;
-    files.sort();
-    for f in files {
-        let xml = std::fs::read_to_string(&f)?;
-        let (law, counts, unknown) =
-            law_file(&xml, &export).with_context(|| format!("in {}", f.display()))?;
-        if !seen.insert(law.law_id.clone()) {
-            bail!(
-                "two snapshots for law {}; keep one revision per law",
-                law.law_id
-            );
-        }
-        for u in unknown {
-            problems.push(format!("{}: citation {u} matches no element", law.law_id));
-        }
-        let decls = export
+/// Write `index.json` and `law/` for one state of the law. `enacted` gives,
+/// for a view with bills, the revisions enacted law has: a law the bills
+/// revise has no snapshot of its own and is shown over that text.
+fn emit(
+    export: &Export,
+    snapshots: &[Snapshot],
+    enacted: Option<&[horei_api::Instrument]>,
+    out: &Path,
+    problems: &mut Vec<String>,
+) -> Result<IndexFile> {
+    std::fs::create_dir_all(out.join("law"))?;
+    let mut by_law: BTreeMap<&str, Vec<&Snapshot>> = BTreeMap::new();
+    for s in snapshots {
+        by_law.entry(s.law_id.as_str()).or_default().push(s);
+    }
+    let cites = |law_id: &str| {
+        export
             .decls
             .iter()
             .filter(|d| {
                 d.provision
                     .as_ref()
-                    .map(|p| p.instrument.law_id == law.law_id)
+                    .map(|p| p.instrument.law_id == law_id)
                     .unwrap_or(false)
             })
-            .count();
+            .collect::<Vec<_>>()
+    };
+    let mut entries = Vec::new();
+    let mut sources = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (law_id, candidates) in &by_law {
+        let wanted = export.instruments.iter().find(|i| i.law_id == *law_id);
+        let exact = wanted.and_then(|i| candidates.iter().find(|s| s.revision_id == i.revision_id));
+        let standing_in = enacted
+            .filter(|_| wanted.is_some_and(|i| i.revision_id.is_empty()))
+            .and_then(|e| e.iter().find(|i| i.law_id == *law_id))
+            .and_then(|i| candidates.iter().find(|s| s.revision_id == i.revision_id));
+        let (snapshot, enacted_text) = match (exact, standing_in, candidates.as_slice()) {
+            (Some(s), _, _) => (*s, false),
+            (None, Some(s), _) => (*s, true),
+            // One snapshot and no better match: the law as pinned, as before
+            // there were revisions to choose between.
+            (None, None, [only]) => (
+                *only,
+                enacted.is_some() && wanted.is_some_and(|i| i.revision_id.is_empty()),
+            ),
+            (None, None, _) => {
+                problems.push(format!(
+                    "{}: {} snapshots for law {law_id}, none of revision {:?}",
+                    out.display(),
+                    candidates.len(),
+                    wanted.map(|i| i.revision_id.as_str()).unwrap_or("")
+                ));
+                continue;
+            }
+        };
+        let (law, counts, unknown) = law_file(&snapshot.xml, export)
+            .with_context(|| format!("in {}", snapshot.path.display()))?;
+        if !enacted_text {
+            for u in unknown {
+                problems.push(format!(
+                    "{}: {}: citation {u} matches no element",
+                    out.display(),
+                    law.law_id
+                ));
+            }
+        }
+        seen.insert(law.law_id.clone());
         entries.push(IndexEntry {
             law_id: law.law_id.clone(),
             revision_id: law.revision_id.clone(),
             title: law.title.clone(),
             kind: law.kind,
             counts,
-            decls,
+            decls: cites(&law.law_id).len(),
+            enacted_text,
         });
-        sources.push(f.display().to_string());
+        sources.push(snapshot.path.display().to_string());
         std::fs::write(
             out.join("law").join(format!("{}.json", law.law_id)),
             serde_json::to_string(&law)?,
@@ -382,19 +450,10 @@ pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
     // placeholders for borrowed terms, and their citations cannot be checked.
     let mut unpinned = Vec::new();
     for i in &export.instruments {
-        if seen.contains(&i.law_id) {
+        if seen.contains(&i.law_id) || by_law.contains_key(i.law_id.as_str()) {
             continue;
         }
-        let decls: Vec<_> = export
-            .decls
-            .iter()
-            .filter(|d| {
-                d.provision
-                    .as_ref()
-                    .map(|p| p.instrument.law_id == i.law_id)
-                    .unwrap_or(false)
-            })
-            .collect();
+        let decls = cites(&i.law_id);
         if i.revision_id.is_empty() {
             // Anything but structures and external terms would be an
             // encoding of a statute nobody can read here.
@@ -403,7 +462,7 @@ pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
                     Some(t) => t.status == horei_api::TermStatus::External,
                     None => !matches!(d.ir, Some(horei_api::Decl::Function { .. })),
                 };
-                if !placeholder {
+                if !placeholder && enacted.is_none() {
                     problems.push(format!(
                         "{}: instrument {} ({}) is unpinned, so its rules must be `status \"external\"` terms",
                         d.name, i.law_id, i.title
@@ -418,10 +477,10 @@ pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
             });
         } else {
             problems.push(format!(
-                "instrument {} ({}) has no snapshot under {}",
+                "{}: instrument {} ({}) has no snapshot",
+                out.display(),
                 i.law_id,
-                i.title,
-                snapshots.display()
+                i.title
             ));
         }
     }
@@ -431,7 +490,84 @@ pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
         unpinned,
         decls: export.decls.len(),
         vectors: export.vectors.len(),
+        views: Vec::new(),
+        conflicts: Vec::new(),
     };
+    Ok(index)
+}
+
+/// Generate the whole data directory. Fails when a citation matches no element
+/// of its snapshot, since that means an encoding points at nothing.
+pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
+    let text =
+        std::fs::read_to_string(corpus).with_context(|| format!("reading {}", corpus.display()))?;
+    let export = Export::from_json(&text).context("corpus.json does not match horei-api")?;
+    std::fs::create_dir_all(out)?;
+    std::fs::write(out.join("corpus.json"), &text)?;
+
+    let mut files: Vec<_> = walk_xml(snapshots)?;
+    files.sort();
+    let mut parsed = Vec::new();
+    for path in files {
+        let xml = std::fs::read_to_string(&path)?;
+        let (law_id, revision_id) = {
+            let doc = roxmltree::Document::parse(&xml)
+                .with_context(|| format!("parsing {}", path.display()))?;
+            let find = |tag: &str| doc.descendants().find(|d| d.has_tag_name(tag)).map(text_of);
+            (
+                find("law_id").with_context(|| format!("no law_id in {}", path.display()))?,
+                find("law_revision_id").unwrap_or_default(),
+            )
+        };
+        if parsed
+            .iter()
+            .any(|s: &Snapshot| s.law_id == law_id && s.revision_id == revision_id)
+        {
+            bail!("two snapshots of law {law_id} at revision {revision_id}");
+        }
+        parsed.push(Snapshot {
+            path,
+            xml,
+            law_id,
+            revision_id,
+        });
+    }
+
+    let mut problems = Vec::new();
+    let mut index = emit(&export, &parsed, None, out, &mut problems)?;
+    for v in &export.views {
+        let corpus = export
+            .view(&v.id)
+            .with_context(|| format!("view {}", v.id))?;
+        // What enacted law looks like under a view with bills: the latest
+        // dated amendment it is built on, or the base.
+        let enacted = v.is_pending().then(|| {
+            v.members
+                .iter()
+                .rev()
+                .filter_map(|m| export.views.iter().find(|w| &w.id == m))
+                .find(|w| !w.is_pending())
+                .map(|w| w.instruments.as_slice())
+                .unwrap_or(export.instruments.as_slice())
+        });
+        let dir = out.join("view").join(&v.id);
+        let view_index = emit(&corpus, &parsed, enacted, &dir, &mut problems)?;
+        std::fs::write(
+            dir.join("index.json"),
+            serde_json::to_string_pretty(&view_index)?,
+        )?;
+        index.views.push(ViewEntry {
+            id: v.id.clone(),
+            source: v.source.clone(),
+            title: v.title.clone(),
+            date: v.date.clone(),
+            combines: v.combines.clone(),
+            changed: v.decls.len(),
+            removed: v.removed.len(),
+            failed: v.failed.len(),
+        });
+    }
+    index.conflicts = export.conflicts.clone();
     std::fs::write(
         out.join("index.json"),
         serde_json::to_string_pretty(&index)?,

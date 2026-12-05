@@ -16,11 +16,34 @@ use std::path::Path;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The corpus as one view has it (or the base), with its statute text.
 pub struct Service {
     export: Export,
     index: Json,
     laws: BTreeMap<String, Json>,
     used_by: BTreeMap<String, Vec<String>>,
+    /// In the base: the other states of the law, by view id.
+    views: BTreeMap<String, Service>,
+    /// In the base: the export as loaded, which lists the views.
+    full: Export,
+}
+
+fn today() -> String {
+    // Civil date from days since 1970-01-01 (UTC).
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 #[derive(Serialize)]
@@ -43,6 +66,11 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "list_laws",
             description: "Laws in the corpus with their e-Gov IDs, pinned revision and how many elements are encoded.",
+            input_schema: json!({"type":"object","properties":{}}),
+        },
+        Tool {
+            name: "list_views",
+            description: "The states of the law the corpus has besides the law as first encoded: amendments with the date they take effect, bills, and the bills that cannot be applied together. Pass a date as `at`, or bill ids as `bills`, to any other tool.",
             input_schema: json!({"type":"object","properties":{}}),
         },
         Tool {
@@ -84,16 +112,50 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
+/// Add the view arguments to a tool's schema and description.
+fn with_view_args(mut t: Json) -> Json {
+    if t["name"] == "list_views" {
+        return t;
+    }
+    if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
+        p.insert(
+            "at".into(),
+            json!({"type":"string","description":"YYYY-MM-DD: the law in force on this date"}),
+        );
+        p.insert("bills".into(), json!({"type":"array","items":{"type":"string"},"description":"Bill ids to apply to enacted law"}));
+    }
+    t
+}
+
 fn err(code: i64, message: impl ToString) -> Json {
     json!({"code": code, "message": message.to_string()})
 }
 
 impl Service {
-    /// Load from a directory produced by `horei site` (corpus.json, index.json, law/*.json).
+    /// Load from a directory produced by `horei site` (corpus.json, index.json,
+    /// law/*.json, and the same under view/<id>/ for every view).
     pub fn load(data: &Path) -> Result<Self> {
         let corpus = std::fs::read_to_string(data.join("corpus.json"))
             .with_context(|| format!("reading {}", data.join("corpus.json").display()))?;
-        let export = Export::from_json(&corpus).context("corpus.json does not match horei-api")?;
+        let full = Export::from_json(&corpus).context("corpus.json does not match horei-api")?;
+        let base = Export {
+            views: Vec::new(),
+            conflicts: Vec::new(),
+            ..full.clone()
+        };
+        let mut service = Self::state(base, data)?;
+        for v in &full.views {
+            let export = full.view(&v.id).expect("view exists");
+            service.views.insert(
+                v.id.clone(),
+                Self::state(export, &data.join("view").join(&v.id))?,
+            );
+        }
+        service.full = full;
+        Ok(service)
+    }
+
+    fn state(export: Export, data: &Path) -> Result<Self> {
         let index = std::fs::read_to_string(data.join("index.json"))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
@@ -121,6 +183,61 @@ impl Service {
             index,
             laws,
             used_by,
+            views: BTreeMap::new(),
+            full: Export::default(),
+        })
+    }
+
+    /// The state of the law a call asks about: bills if given, else the law
+    /// in force on `at`, else today's.
+    fn select(&self, args: &Json) -> std::result::Result<&Service, String> {
+        let bills: Vec<&str> = args
+            .get("bills")
+            .and_then(|b| b.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+            .unwrap_or_default();
+        let id = match self.full.with_bills(&bills) {
+            horei_api::Selection::View(v) => Some(v.id.as_str()),
+            horei_api::Selection::Conflict(c) => {
+                return Err(format!(
+                    "bills {:?} cannot be applied together: {}",
+                    c.members, c.reason
+                ))
+            }
+            horei_api::Selection::NotBuilt => {
+                return Err(format!(
+                    "no view of bills {bills:?}; list_views gives the bills and the combinations that exist"
+                ))
+            }
+            horei_api::Selection::Enacted => {
+                let date = args
+                    .get("at")
+                    .and_then(|a| a.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(today);
+                self.full.in_force(&date).map(|v| v.id.as_str())
+            }
+        };
+        Ok(match id {
+            Some(id) => self.views.get(id).unwrap_or(self),
+            None => self,
+        })
+    }
+
+    fn list_views(&self) -> Json {
+        let view = |v: &horei_api::View| {
+            json!({"id": v.id, "title": v.title, "source": v.source, "date": v.date,
+                   "combines": v.combines, "changed": v.decls.iter().map(|d| &d.name).collect::<Vec<_>>(),
+                   "removed": v.removed})
+        };
+        let today = today();
+        json!({
+            "today": today,
+            "in_force_today": self.full.in_force(&today).map(|v| &v.id),
+            "amendments": self.full.views.iter().filter(|v| !v.is_pending()).map(view).collect::<Vec<_>>(),
+            "bills": self.full.bills().map(view).collect::<Vec<_>>(),
+            "combinations": self.full.views.iter().filter(|v| !v.combines.is_empty()).map(view).collect::<Vec<_>>(),
+            "conflicts": self.full.conflicts,
         })
     }
 
@@ -138,10 +255,12 @@ impl Service {
                 "protocolVersion": params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or(PROTOCOL_VERSION),
                 "capabilities": {"tools": {}, "resources": {}},
                 "serverInfo": {"name": "horei", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Japanese law encoded in Lean 4. Use search/get_provision for statute text with citation paths, get_declaration for the Lean, get_form + evaluate to run a rule, asking the user for the inputs evaluate lists under `next`; every answer should cite law_id and path."
+                "instructions": "Japanese law encoded in Lean 4. Use search/get_provision for statute text with citation paths, get_declaration for the Lean, get_form + evaluate to run a rule, asking the user for the inputs evaluate lists under `next`; every answer should cite law_id and path. Tools answer from the law in force today; list_views gives the amendments and bills the corpus has, and every tool takes `at` (a date) or `bills` to answer from another state of the law. Say which state an answer is from when it is not today's."
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/list" => Ok(
+                json!({"tools": tools().iter().map(|t| with_view_args(json!(t))).collect::<Vec<_>>()}),
+            ),
             "tools/call" => self.call(&params),
             "resources/list" => Ok(json!({"resources": self.laws.values().map(|l| json!({
                 "uri": format!("horei://law/{}", l["law_id"].as_str().unwrap_or("")),
@@ -171,24 +290,31 @@ impl Service {
     fn call(&self, params: &Json) -> std::result::Result<Json, Json> {
         let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
+        let state = match self.select(&args) {
+            Ok(s) => s,
+            Err(e) => {
+                return Ok(json!({"content": [{"type": "text", "text": e}], "isError": true}));
+            }
+        };
         let out = match name {
-            "list_laws" => self.list_laws(),
-            "list_rules" => Ok(self.list_rules()),
-            "search" => Ok(self.search(
+            "list_views" => Ok(self.list_views()),
+            "list_laws" => state.list_laws(),
+            "list_rules" => Ok(state.list_rules()),
+            "search" => Ok(state.search(
                 args.get("query").and_then(|q| q.as_str()).unwrap_or(""),
                 args.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize,
             )),
-            "get_provision" => self.get_provision(
+            "get_provision" => state.get_provision(
                 args.get("law_id").and_then(|q| q.as_str()).unwrap_or(""),
                 args.get("path").and_then(|q| q.as_str()).unwrap_or(""),
                 args.get("depth").and_then(|l| l.as_u64()).unwrap_or(2) as usize,
             ),
             "get_declaration" => {
-                self.get_declaration(args.get("name").and_then(|q| q.as_str()).unwrap_or(""))
+                state.get_declaration(args.get("name").and_then(|q| q.as_str()).unwrap_or(""))
             }
             "get_form" => {
                 let rule = args.get("rule").and_then(|q| q.as_str()).unwrap_or("");
-                Interpreter::new(&self.export)
+                Interpreter::new(&state.export)
                     .form(rule)
                     .map(|f| json!(f))
                     .map_err(|e| e.to_string())
@@ -198,7 +324,7 @@ impl Service {
                 let inputs: BTreeMap<String, Value> =
                     serde_json::from_value(args.get("inputs").cloned().unwrap_or(json!({})))
                         .map_err(|e| format!("inputs: {e}. {INPUT_FORMAT}"))?;
-                Interpreter::new(&self.export)
+                Interpreter::new(&state.export)
                     .evaluate(rule, &inputs)
                     .map(|r| json!(r))
                     .map_err(|e| e.to_string())

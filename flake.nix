@@ -17,7 +17,7 @@
     # of one commit: immutable, and locked by content hash. To move it, put
     # the new commit ID here and run `nix flake update hourei --flake path:.`.
     hourei = {
-      url = "https://github.com/andrewbaxter/hourei/archive/38b3df53dca6899e2d88164c182b67af6682feaa9697ba0d34350eaed120d896.tar.gz";
+      url = "https://github.com/andrewbaxter/hourei/archive/cc008b9fc4dd3aadafbc64274a347516214f26bf03c545897e9835b013c918d7.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-utils.follows = "flake-utils";
       inputs.crane.follows = "crane";
@@ -191,6 +191,13 @@
           };
         };
         checks = {
+          # Amendments and bills, on the made-up statute hourei keeps for
+          # this: every view gets its own data, and every citation resolves
+          # in the text of the revision the view names.
+          views = pkgs.runCommand "horei-views-check" { nativeBuildInputs = [ horei ]; } ''
+            horei --corpus ${corpus}/fixture.json site --snapshots ${hourei}/lean/Fixture/snapshots --out $out
+            test -f "$out/view/令和六年改正/index.json"
+          '';
           # The CLI and server tests (the interpreter against the corpus runs
           # in hourei; here it checks the pinned corpus still loads and runs).
           rust = craneLib.cargoTest (nativeArgs // {

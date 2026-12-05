@@ -88,6 +88,7 @@
   const varCTrue = vs(uniq("c_true"), "#e6f4ea", "#1e3a24");
   const varCFalse = vs(uniq("c_false"), "#fdecea", "#4a1f1b");
   const varCNeeded = vs(uniq("c_needed"), "#fff3cd", "#4a3f1a");
+  const varCBad = vs(uniq("c_bad"), "#b3261e", "#f2b8b5");
   const varFBody = v(uniq("f_body"), 'system-ui, "Hiragino Sans", "Noto Sans CJK JP", "Yu Gothic", sans-serif');
   const varFMono = v(uniq("f_mono"), 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace');
   const pXS = "0.15rem", pS = "0.35rem", pM = "0.75rem", pL = "1.25rem";
@@ -129,7 +130,29 @@
       styles_: [ss(uniq("page_footer"), { "": (s) => { s.display = "flex"; s.gap = pL; s.padding = `${pS} ${pM}`; s.borderTop = `1px solid ${varCLine}`; s.fontSize = ".85rem"; s.marginTop = "2rem"; } }), classMuted],
       children_: [e("span", { textContent: args.footer }), e("a", { href: args.footerLinkHref, textContent: args.footerLinkText })],
     });
-    return { root: e("div", {}, { children_: [header, main, footer] }) };
+    return { root: e("div", {}, { children_: [header, args.bar ?? null, main, footer] }) };
+  };
+
+  // The state of the law being shown. Sits under the header on every page, so
+  // a reader always sees which law they are reading.
+  presentation.contViewBar = (args) => ({
+    root: e("div", {}, {
+      styles_: [ss(uniq("view_bar"), {
+        "": (s) => { s.display = "flex"; s.flexWrap = "wrap"; s.gap = `${pXS} ${pL}`; s.alignItems = "baseline"; s.padding = `${pS} ${pM}`; s.borderBottom = `1px solid ${varCLine}`; s.fontSize = ".9rem"; },
+        " > strong": (s) => { s.flexBasis = "100%"; },
+      })],
+      children_: [
+        e("strong", { textContent: args.summary }),
+        args.detail ? e("span", { textContent: args.detail }, { styles_: [classMuted, ss(uniq("view_bar_wide"), { "": (s) => { s.flexBasis = "100%"; } })] }) : null,
+        args.warning ? e("span", { textContent: args.warning, role: "alert" }, { styles_: [ss(uniq("view_bar_warning"), { "": (s) => { s.flexBasis = "100%"; s.color = varCBad; } })] }) : null,
+        e("label", {}, { styles_: [ss(uniq("view_bar_label"), { "": (s) => { s.display = "inline-flex"; s.gap = pS; s.alignItems = "baseline"; } })], children_: [document.createTextNode(args.dateLabel), args.date] }),
+        args.bills.length ? e("span", {}, { styles_: [ss(uniq("view_bar_bills"), { "": (s) => { s.display = "inline-flex"; s.flexWrap = "wrap"; s.gap = `${pXS} ${pM}`; s.alignItems = "baseline"; } })], children_: [e("span", { textContent: args.billsLabel }, { styles_: [classMuted] }), ...args.bills] }) : null,
+      ],
+    }),
+  });
+  presentation.inputCheck = (args) => {
+    const input = e("input", { type: "checkbox", checked: args.checked });
+    return { root: e("label", {}, { styles_: [ss(uniq("check"), { "": (s) => { s.display = "inline-flex"; s.gap = pXS; s.alignItems = "baseline"; } })], children_: [input, document.createTextNode(args.label)] }), input };
   };
 
   presentation.pageTitle = (args) => ({

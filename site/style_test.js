@@ -132,6 +132,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const build = pages[page];
   if (!build) throw new Error(`no mock page ${page}; one of ${Object.keys(pages).join(", ")}`);
   const crumbs = [link("法令", "#index"), link(page, `#${page}`)];
-  document.body.append(p.pageMain({ crumbs, status: txt(""), body: build(), footer: "Lean 4 で符号化した日本法。", footerLinkText: "GitHub", footerLinkHref: "#" }).root);
+  const bar = p.contViewBar({
+    dateLabel: "基準日", date: p.inputText({ kind: "date", value: "2026-12-05", size: 0 }).root,
+    billsLabel: "法案", bills: [p.inputCheck({ label: "銀行法の一部を改正する法律案", checked: true }).root, p.inputCheck({ label: "資金決済法改正案", checked: false }).root],
+    summary: "成立済みの法令 + 法案: 銀行法の一部を改正する法律案", detail: "変更 8 · 廃止 1", warning: page === "conflict" ? "この組み合わせは同時に適用できません" : undefined,
+  }).root;
+  document.body.append(p.pageMain({ crumbs, status: txt(""), bar, body: build(), footer: "Lean 4 で符号化した日本法。", footerLinkText: "GitHub", footerLinkHref: "#" }).root);
   window.addEventListener("hashchange", () => location.reload());
 });

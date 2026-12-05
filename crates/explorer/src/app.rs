@@ -488,6 +488,118 @@ fn t(key: &str) -> String {
                 "結論を左右しうる質問だけを表示します。前の回答に依存する質問は、その回答の後に現れます。"
             }
         }
+        "asOf" => {
+            if en {
+                "Law as of"
+            } else {
+                "基準日"
+            }
+        }
+        "bills" => {
+            if en {
+                "Bills"
+            } else {
+                "法案"
+            }
+        }
+        "stateBase" => {
+            if en {
+                "The law as first encoded"
+            } else {
+                "最初に符号化した時点の法令"
+            }
+        }
+        "stateFrom" => {
+            if en {
+                "in force from"
+            } else {
+                "施行"
+            }
+        }
+        "stateBills" => {
+            if en {
+                "Enacted law with"
+            } else {
+                "成立済みの法令 + 法案:"
+            }
+        }
+        "billsNote" => {
+            if en {
+                "Bills are applied to enacted law as it will stand once every amendment already passed has taken effect; the date is not used."
+            } else {
+                "法案は、成立済みの改正がすべて施行された後の法令に適用します（基準日は使いません）。"
+            }
+        }
+        "conflict" => {
+            if en {
+                "These bills cannot be applied together"
+            } else {
+                "これらの法案は同時に適用できません"
+            }
+        }
+        "notBuilt" => {
+            if en {
+                "This combination of bills has not been built; showing enacted law."
+            } else {
+                "この法案の組み合わせは構築されていません。成立済みの法令を表示します。"
+            }
+        }
+        "changesHere" => {
+            if en {
+                "What differs here"
+            } else {
+                "この時点での相違"
+            }
+        }
+        "amended" => {
+            if en {
+                "amended"
+            } else {
+                "改正"
+            }
+        }
+        "added" => {
+            if en {
+                "added"
+            } else {
+                "新設"
+            }
+        }
+        "repealed" => {
+            if en {
+                "repealed"
+            } else {
+                "廃止"
+            }
+        }
+        "rebuilt" => {
+            if en {
+                "declarations rebuilt because something they use changed"
+            } else {
+                "依存先の変更に伴い再構築された宣言"
+            }
+        }
+        "brokenTests" => {
+            if en {
+                "Tests written for the earlier law that no longer hold"
+            } else {
+                "以前の法令に対するテストのうち成立しなくなったもの"
+            }
+        }
+        "amendedNote" => {
+            if en {
+                "This declaration differs from the law as first encoded."
+            } else {
+                "この宣言は最初に符号化した時点の法令と異なります。"
+            }
+        }
+        "enactedText" => {
+            if en {
+                "text of the enacted law; the bill's text is not published"
+            } else {
+                "成立済みの条文を表示（法案の条文は未公布）"
+            }
+        }
         _ => key,
     };
     s.to_string()
@@ -566,6 +678,16 @@ fn kind_label(kind: &str) -> String {
 
 // ---- data ---------------------------------------------------------------------------
 
+/// Everything fetched once: the export with every view, and the base index.
+struct Root {
+    index: Json,
+    export: Export,
+    /// View id ("" for the base) ↦ its data, built when first shown.
+    views: RefCell<BTreeMap<String, Rc<Data>>>,
+}
+
+/// The corpus as one view has it. Every page reads this; which view it is was
+/// decided by the route.
 struct Data {
     index: Json,
     export: Export,
@@ -575,14 +697,131 @@ struct Data {
     /// (term source, declaration), longest first.
     terms: Vec<(String, String)>,
     laws: RefCell<BTreeMap<String, Rc<Json>>>,
+    /// Where this view's index and statute files are.
+    dir: String,
+    view: Option<horei_api::View>,
+    /// Declarations whose text is not the base's, and ones the base lacks.
+    amended: BTreeSet<String>,
+    added: BTreeSet<String>,
+}
+
+/// Which state of the law the address asks for.
+#[derive(Clone, Default, PartialEq)]
+struct Choice {
+    at: Option<String>,
+    bills: Vec<String>,
+}
+
+impl Choice {
+    fn parse(query: &str) -> Choice {
+        let mut c = Choice::default();
+        for pair in query.split('&') {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            let v = js_sys::decode_uri_component(v)
+                .map(String::from)
+                .unwrap_or_default();
+            match k {
+                "at" if !v.is_empty() => c.at = Some(v),
+                "bills" => {
+                    c.bills = v
+                        .split(',')
+                        .filter(|b| !b.is_empty())
+                        .map(String::from)
+                        .collect()
+                }
+                _ => {}
+            }
+        }
+        c
+    }
+
+    fn query(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.bills.is_empty() {
+            parts.push(format!(
+                "bills={}",
+                js_sys::encode_uri_component(&self.bills.join(","))
+            ));
+        } else if let Some(at) = &self.at {
+            parts.push(format!("at={}", js_sys::encode_uri_component(at)));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", parts.join("&"))
+        }
+    }
 }
 
 thread_local! {
+    static ROOT: RefCell<Option<Rc<Root>>> = const { RefCell::new(None) };
     static DATA: RefCell<Option<Rc<Data>>> = const { RefCell::new(None) };
+    /// The current choice as a query string, carried by every link.
+    static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn data() -> Rc<Data> {
     DATA.with(|d| d.borrow().clone()).expect("data loaded")
+}
+
+fn query() -> String {
+    QUERY.with(|q| q.borrow().clone())
+}
+
+fn today() -> String {
+    let d = js_sys::Date::new_0();
+    format!(
+        "{:04}-{:02}-{:02}",
+        d.get_full_year(),
+        d.get_month() + 1,
+        d.get_date()
+    )
+}
+
+impl Root {
+    async fn data(&self, view: Option<&str>) -> Result<Rc<Data>, JsValue> {
+        let key = view.unwrap_or("");
+        if let Some(d) = self.views.borrow().get(key) {
+            return Ok(d.clone());
+        }
+        let d = match view.and_then(|id| self.export.views.iter().find(|v| v.id == id)) {
+            Some(v) => {
+                let dir = format!("data/view/{}", js_sys::encode_uri_component(&v.id));
+                let text = js::fetch_text(&js::asset(&format!("{dir}/index.json"))).await?;
+                let index: Json =
+                    serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+                let export = self.export.view(&v.id).expect("view exists");
+                let mut d = build(export, index, dir);
+                for decl in &v.decls {
+                    match self.export.decl(&decl.name) {
+                        Some(base) if base.source != decl.source => {
+                            d.amended.insert(decl.name.clone());
+                        }
+                        None => {
+                            d.added.insert(decl.name.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                d.view = Some(v.clone());
+                d
+            }
+            None => build(
+                Export {
+                    views: Vec::new(),
+                    conflicts: Vec::new(),
+                    ..self.export.clone()
+                },
+                self.index.clone(),
+                "data".into(),
+            ),
+        };
+        let d = Rc::new(d);
+        self.views.borrow_mut().insert(key.to_string(), d.clone());
+        Ok(d)
+    }
 }
 
 impl Data {
@@ -594,7 +833,7 @@ impl Data {
         if let Some(l) = self.laws.borrow().get(law_id) {
             return Ok(l.clone());
         }
-        let text = js::fetch_text(&js::asset(&format!("data/law/{law_id}.json"))).await?;
+        let text = js::fetch_text(&js::asset(&format!("{}/law/{law_id}.json", self.dir))).await?;
         let v: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let rc = Rc::new(v);
         self.laws
@@ -631,18 +870,24 @@ fn short(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
+/// A link inside the app. Every link carries the current choice of view, so
+/// following one stays in the law being read.
+fn page_href(path: &str) -> String {
+    format!("#/{path}{}", query())
+}
+
 fn decl_href(name: &str) -> String {
-    format!("#/decl/{}", js_sys::encode_uri_component(name))
+    page_href(&format!("decl/{}", js_sys::encode_uri_component(name)))
 }
 
 fn form_href(name: &str) -> String {
-    format!("#/form/{}", js_sys::encode_uri_component(name))
+    page_href(&format!("form/{}", js_sys::encode_uri_component(name)))
 }
 
 fn law_href(law_id: &str, path: Option<&str>) -> String {
     match path {
-        Some(p) => format!("#/law/{law_id}/{p}"),
-        None => format!("#/law/{law_id}"),
+        Some(p) => page_href(&format!("law/{law_id}/{p}")),
+        None => page_href(&format!("law/{law_id}")),
     }
 }
 
@@ -879,7 +1124,7 @@ pub async fn main() {
     body.set_inner_html("");
     body.append_child(&note(&t("loading"))).unwrap();
     match load().await {
-        Ok(d) => DATA.with(|s| *s.borrow_mut() = Some(Rc::new(d))),
+        Ok(r) => ROOT.with(|s| *s.borrow_mut() = Some(Rc::new(r))),
         Err(e) => {
             body.set_inner_html("");
             body.append_child(
@@ -898,12 +1143,20 @@ pub async fn main() {
     route().await;
 }
 
-async fn load() -> Result<Data, JsValue> {
+async fn load() -> Result<Root, JsValue> {
     let index_text = js::fetch_text(&js::asset("data/index.json")).await?;
     let corpus_text = js::fetch_text(&js::asset("data/corpus.json")).await?;
     let index: Json =
         serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(Root {
+        index,
+        export,
+        views: RefCell::new(BTreeMap::new()),
+    })
+}
+
+fn build(export: Export, index: Json, dir: String) -> Data {
     let mut by_name = BTreeMap::new();
     let mut short_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -922,7 +1175,7 @@ async fn load() -> Result<Data, JsValue> {
         }
     }
     terms.sort_by_key(|(s, _)| std::cmp::Reverse(s.chars().count()));
-    Ok(Data {
+    Data {
         index,
         export,
         by_name,
@@ -930,13 +1183,167 @@ async fn load() -> Result<Data, JsValue> {
         used_by,
         terms,
         laws: RefCell::new(BTreeMap::new()),
+        dir,
+        view: None,
+        amended: BTreeSet::new(),
+        added: BTreeSet::new(),
+    }
+}
+
+/// What the choice in the address comes to.
+enum Shown {
+    /// A view, or the base when `None`.
+    View(Option<String>),
+    Conflict(horei_api::Conflict),
+    NotBuilt,
+}
+
+fn resolve(export: &Export, choice: &Choice) -> Shown {
+    if !choice.bills.is_empty() {
+        let bills: Vec<&str> = choice.bills.iter().map(String::as_str).collect();
+        match export.with_bills(&bills) {
+            horei_api::Selection::View(v) => return Shown::View(Some(v.id.clone())),
+            horei_api::Selection::Conflict(c) => return Shown::Conflict(c.clone()),
+            horei_api::Selection::NotBuilt => return Shown::NotBuilt,
+            horei_api::Selection::Enacted => {}
+        }
+    }
+    let date = choice.at.clone().unwrap_or_else(today);
+    Shown::View(export.in_force(&date).map(|v| v.id.clone()))
+}
+
+fn go(path: &str, choice: &Choice) {
+    let _ = js::window()
+        .location()
+        .set_hash(&format!("/{path}{}", choice.query()));
+}
+
+/// The selector under the header: a date, and the bills to apply. Absent
+/// while the corpus has one state only.
+fn view_bar(root: &Root, d: &Data, choice: &Choice, shown: &Shown, path: &str) -> Option<El> {
+    if root.export.views.is_empty() {
+        return None;
+    }
+    let date = input_text(InputTextArgs {
+        kind: "date".into(),
+        placeholder: None,
+        value: Some(choice.at.clone().unwrap_or_else(today)),
+        size: 0.0,
     })
+    .root;
+    {
+        let path = path.to_string();
+        let el = date.clone();
+        js::on(&date, "change", move |_| {
+            let v = js::input_value(&el);
+            let at = Some(v).filter(|v| !v.is_empty() && *v != today());
+            go(
+                &path,
+                &Choice {
+                    at,
+                    bills: Vec::new(),
+                },
+            );
+        });
+    }
+    let mut bills: Vec<&horei_api::View> = root.export.bills().collect();
+    bills.sort_by(|a, b| a.id.cmp(&b.id));
+    let checks: Vec<El> = bills
+        .iter()
+        .map(|b| {
+            let c = input_check(InputCheckArgs {
+                label: b.title.clone(),
+                checked: choice.bills.contains(&b.id),
+            });
+            let path = path.to_string();
+            let id = b.id.clone();
+            let current = choice.clone();
+            js::on(&c.input, "change", move |_| {
+                let mut next = current.clone();
+                if next.bills.contains(&id) {
+                    next.bills.retain(|x| x != &id);
+                } else {
+                    next.bills.push(id.clone());
+                    next.bills.sort();
+                }
+                go(&path, &next);
+            });
+            c.root
+        })
+        .collect();
+    let summary = match &d.view {
+        None => t("stateBase"),
+        Some(v) => match &v.date {
+            Some(date) => format!("{date} {}: {}", t("stateFrom"), v.title),
+            None => format!("{} {}", t("stateBills"), v.title),
+        },
+    };
+    let detail = d.view.as_ref().map(|v| {
+        let mut parts = vec![
+            format!("{} {}", t("amended"), d.amended.len()),
+            format!("{} {}", t("added"), d.added.len()),
+            format!("{} {}", t("repealed"), v.removed.len()),
+        ];
+        if v.is_pending() {
+            parts.push(t("billsNote"));
+        }
+        parts.join(" · ")
+    });
+    let warning = match shown {
+        Shown::Conflict(c) => Some(format!("{}: {}", t("conflict"), c.reason)),
+        Shown::NotBuilt => Some(t("notBuilt")),
+        Shown::View(_) => None,
+    };
+    Some(
+        cont_view_bar(ContViewBarArgs {
+            date_label: t("asOf"),
+            date,
+            bills_label: t("bills"),
+            bills: checks,
+            summary,
+            detail,
+            warning,
+        })
+        .root,
+    )
 }
 
 async fn route() {
     js::clear_page_closures();
-    let d = data();
-    let hash = js::hash();
+    let root = ROOT.with(|r| r.borrow().clone()).expect("root loaded");
+    let full = js::hash();
+    let (hash, choice) = match full.split_once('?') {
+        Some((h, q)) => (h.to_string(), Choice::parse(q)),
+        None => (full.clone(), Choice::default()),
+    };
+    QUERY.with(|q| *q.borrow_mut() = choice.query());
+    let shown = resolve(&root.export, &choice);
+    // Bills that cannot be shown together leave enacted law on the page.
+    let view = match &shown {
+        Shown::View(v) => v.clone(),
+        _ => root.export.in_force("9999-12-31").map(|v| v.id.clone()),
+    };
+    let d = match root.data(view.as_deref()).await {
+        Ok(d) => d,
+        Err(e) => {
+            let body = js::document().body().expect("body");
+            body.set_inner_html("");
+            body.append_child(
+                &leaf_pre(LeafPreArgs {
+                    text: format!("{e:?}"),
+                })
+                .root,
+            )
+            .unwrap();
+            return;
+        }
+    };
+    DATA.with(|s| *s.borrow_mut() = Some(d.clone()));
+    let path = hash
+        .trim_start_matches('#')
+        .trim_start_matches('/')
+        .to_string();
+    let bar = view_bar(&root, &d, &choice, &shown, &path);
     let parts: Vec<String> = hash
         .trim_start_matches('#')
         .trim_start_matches('/')
@@ -947,7 +1354,7 @@ async fn route() {
                 .unwrap_or_default()
         })
         .collect();
-    let mut crumbs = vec![link(&t("laws"), "#/")];
+    let mut crumbs = vec![link(&t("laws"), &page_href(""))];
     let status = text("");
     let body = match parts.first().map(String::as_str) {
         None | Some("") => view_index(&d),
@@ -980,11 +1387,11 @@ async fn route() {
             view_form(&d, &parts[1])
         }
         Some("mcp") => {
-            crumbs.push(link(&t("mcp"), "#/mcp"));
+            crumbs.push(link(&t("mcp"), &page_href("mcp")));
             view_mcp()
         }
         Some("ai") => {
-            crumbs.push(link(&t("ai"), "#/ai"));
+            crumbs.push(link(&t("ai"), &page_href("ai")));
             // The assistant's tools search statute text, so have every law in memory.
             for i in d.instruments() {
                 if let Some(id) = i.get("law_id").and_then(|x| x.as_str()) {
@@ -998,6 +1405,7 @@ async fn route() {
     let page = page_main(PageMainArgs {
         crumbs,
         status,
+        bar,
         body,
         footer: t("footer"),
         footer_link_text: "GitHub".into(),
@@ -1150,7 +1558,7 @@ fn view_index(d: &Data) -> El {
         d.index.get("vectors").and_then(|x| x.as_u64()).unwrap_or(0),
         t("vectors")
     );
-    stack(vec![
+    let mut top = vec![
         page_title(PageTitleArgs {
             title: t("laws"),
             subtitle: None,
@@ -1158,13 +1566,79 @@ fn view_index(d: &Data) -> El {
         .root,
         table,
         note(&totals),
+    ];
+    if d.instruments()
+        .iter()
+        .any(|i| i.get("enacted_text").and_then(|x| x.as_bool()) == Some(true))
+    {
+        top.push(note(&t("enactedText")));
+    }
+    if let Some(changes) = view_changes(d) {
+        top.push(section(&t("changesHere"), changes));
+    }
+    top.extend([
         section(&t("rules"), list),
         par(vec![
-            link(&t("ai"), "#/ai"),
+            link(&t("ai"), &page_href("ai")),
             text(" · "),
-            link(&t("mcp"), "#/mcp"),
+            link(&t("mcp"), &page_href("mcp")),
         ]),
-    ])
+    ]);
+    stack(top)
+}
+
+/// What a view changes against the law as first encoded: declarations whose
+/// text differs, ones it adds and repeals, and earlier tests it breaks.
+fn view_changes(d: &Data) -> Option<El> {
+    let v = d.view.as_ref()?;
+    let mut names: Vec<(&String, String)> = d
+        .amended
+        .iter()
+        .map(|n| (n, t("amended")))
+        .chain(d.added.iter().map(|n| (n, t("added"))))
+        .collect();
+    names.sort();
+    let mut out = vec![
+        cont_link_list(ContLinkListArgs {
+            hrefs: names.iter().map(|(n, _)| decl_href(n)).collect(),
+            texts: names.iter().map(|(n, _)| short(n).to_string()).collect(),
+            notes: names
+                .iter()
+                .map(|(n, _)| d.decl(n).and_then(term_text).unwrap_or_default())
+                .collect(),
+            pill_texts: names.iter().map(|(_, label)| label.clone()).collect(),
+            pill_hrefs: names.iter().map(|(n, _)| decl_href(n)).collect(),
+        })
+        .root,
+    ];
+    if !v.removed.is_empty() {
+        let mut line = vec![text(&format!("{}: ", t("repealed")))];
+        for (i, n) in v.removed.iter().enumerate() {
+            if i > 0 {
+                line.push(text("、"));
+            }
+            line.push(code(short(n)));
+        }
+        out.push(par(line));
+    }
+    let rebuilt = v.decls.len() - d.amended.len() - d.added.len();
+    if rebuilt > 0 {
+        out.push(note(&format!("{rebuilt} {}", t("rebuilt"))));
+    }
+    if !v.failed.is_empty() {
+        out.push(note(&format!("{} ({})", t("brokenTests"), v.failed.len())));
+        // Only the tests that fail in themselves; the rest fail for using one of these.
+        for f in v
+            .failed
+            .iter()
+            .filter(|f| !f.reason.ends_with("which does not hold under this view"))
+        {
+            let first = f.source.lines().next().unwrap_or("");
+            let why = f.reason.lines().take(3).collect::<Vec<_>>().join(" ");
+            out.push(par(vec![code(first), text(" — "), text(&why)]));
+        }
+    }
+    Some(stack(out))
 }
 
 // ---- statute --------------------------------------------------------------------------------
@@ -1392,6 +1866,18 @@ fn view_decl(d: &Data, name: &str) -> El {
     };
     let mut labels = Vec::new();
     let mut values = Vec::new();
+    if d.amended.contains(name) || d.added.contains(name) {
+        labels.push(t("changesHere"));
+        values.push(text(&format!(
+            "{} — {}",
+            if d.added.contains(name) {
+                t("added")
+            } else {
+                t("amended")
+            },
+            t("amendedNote")
+        )));
+    }
     if let Some(p) = &decl.provision {
         labels.push(t("provision"));
         values.push(provision_link(p));
@@ -2267,9 +2753,17 @@ fn view_ai(d: &Rc<Data>) -> El {
         })
         .collect();
     let system = format!(
-        "You are the assistant of a Japanese-law explorer whose statutes are encoded in Lean 4, one definition per provision. Laws loaded: {}.\n\
+        "You are the assistant of a Japanese-law explorer whose statutes are encoded in Lean 4, one definition per provision. Laws loaded: {}. {}\n\
 Answer from the tools, not from memory: search or get_provision for statute text, get_declaration for the Lean, get_form then evaluate to decide a rule on given facts. An input's \"terms\" in get_form are the terms that input alone decides; status external, delegated or open means nothing encoded decides the term, so ask the user and say which it is. Every legal statement must cite law_id and path and give the link as \"#/law/<law_id>/<path>\"; declarations link as \"#/decl/<name>\". When evaluate returns no value, ask the user for the inputs under \"next\" (those under \"needed\" but not \"next\" depend on answers still missing), then evaluate again. Say when something is not encoded yet rather than guessing. Reply in the user's language; keep Japanese statutory terms in Japanese with a gloss.",
-        laws_titles.join("; ")
+        laws_titles.join("; "),
+        match &d.view {
+            None => String::new(),
+            Some(v) => format!(
+                "The tools answer from the state of the law the user selected at the top of the page, not from the law as first encoded: {} ({}). Say so when it matters.",
+                v.title,
+                v.date.clone().unwrap_or_else(|| "bills, not enacted".into())
+            ),
+        }
     );
     let d2 = d.clone();
     let call_tool = Closure::<dyn FnMut(String, String) -> Result<String, JsValue>>::new(

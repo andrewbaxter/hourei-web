@@ -80,7 +80,10 @@ use Ty::*;
 #[rustfmt::skip]
 const FUNCS: &[Func] = &[
     // ---- page frame
-    Func { name: "pageMain", args: &[("crumbs", ArrEl), ("status", El), ("body", El), ("footer", Str), ("footerLinkText", Str), ("footerLinkHref", Str)], rets: &[] },
+    Func { name: "pageMain", args: &[("crumbs", ArrEl), ("status", El), ("bar", OptEl), ("body", El), ("footer", Str), ("footerLinkText", Str), ("footerLinkHref", Str)], rets: &[] },
+    // Which state of the law the page shows: a date, and bills to apply.
+    Func { name: "contViewBar", args: &[("dateLabel", Str), ("date", El), ("billsLabel", Str), ("bills", ArrEl), ("summary", Str), ("detail", OptStr), ("warning", OptStr)], rets: &[] },
+    Func { name: "inputCheck", args: &[("label", Str), ("checked", Bool)], rets: &[("input", El)] },
     Func { name: "pageTitle", args: &[("title", Str), ("subtitle", OptEl)], rets: &[] },
     Func { name: "contSection", args: &[("title", Str), ("body", El)], rets: &[] },
     Func { name: "contPar", args: &[("children", ArrEl)], rets: &[] },
