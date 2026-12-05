@@ -60,7 +60,7 @@ document.addEventListener("DOMContentLoaded", () => {
       p.pageTitle({ title: "«銀行法».«登録拒否事由»" }).root,
       p.contMetaGrid({ labels: ["条項", "用語", "種別", "モジュール"], values: [
         link("銀行法 52_61_5/1", "#article"),
-        p.contInline({ children: [txt("登録の拒否 "), p.leafPill({ text: "en: refusal of registration" }).root, p.leafPill({ text: "定義語" }).root] }).root,
+        p.leafTermCard({ term: "登録の拒否", translation: "refusal of registration", href: "#decl", status: "defined", statusLabel: "定義語" }).root,
         p.contInline({ children: [txt("def "), p.leafPill({ text: "function" }).root] }).root,
         code("Law.L356AC0000000059.Art52_61:349")] }).root,
       p.contPar({ children: [txt("第五十二条の六十一の五第一項: 登録申請者が各号のいずれかに該当するとき、又は申請書等に重要事項の虚偽記載若しくは重要事実の記載欠落があるときは、登録を拒否しなければならない。")] }).root,
@@ -71,22 +71,29 @@ document.addEventListener("DOMContentLoaded", () => {
     ]),
     form: () => {
       const sel = (labels, unknownLabel) => p.inputSelect({ values: labels, labels, unknownLabel }).root;
-      const field = (name, doc, control, path, needed) => { const f = p.contFormField({ name, doc, control, path }).root; if (needed) f.classList.add(p.classNeeded({}).value); return f; };
+      const field = (name, doc, control, path, needed, terms = [], source) => { const f = p.contFormField({ name, doc, terms, source, control, path }).root; if (needed) f.classList.add(p.classNeeded({}).value); return f; };
+      const term = (t, translation, status, statusLabel, note) => p.leafTermCard({ term: t, translation, href: "#decl", status, statusLabel, cite: link("民法 33", "#"), note }).root;
       const editor = p.contListEditor({ addLabel: "追加" });
-      editor.items.append(p.contListRow({ removeLabel: "削除", body: p.contFieldset({ legend: "役員[0]", tag: "«銀行法».«自然人»", children: [
+      editor.items.append(p.contListRow({ removeLabel: "削除", body: p.contFieldset({ legend: "役員[0]", tag: "«銀行法».«自然人»", path: "x.役員[0]", children: [
         field("破産手続開始の決定を受けて復権を得ない", "第二号ロ（２）: 破産手続開始の決定を受けて復権を得ない者又は外国の法令上これに相当する者。", sel(["はい", "いいえ"], "未入力"), "x.役員[0].破産", true),
         field("拘禁刑以上の刑の執行終了等の日", "第二号ロ（３）", p.contControlGroup({ children: [sel(["なし", "あり"], "未入力"), p.inputText({ kind: "date", size: 0 }).root] }).root, "x.役員[0].刑", false),
       ] }).root }).root);
       return stack([
         p.pageTitle({ title: "«銀行法».«登録拒否事由»", subtitle: link("銀行法 52_61_5/1", "#article") }).root,
-        p.leafResultBox({ state: "pending", title: "結果: 未確定 — 入力が必要です", lines: [p.contInline({ children: [txt("入力待ち: "), code("基準日"), txt(", "), code("x.法人である")] }).root, p.contInline({ children: [txt("参照した規定: "), link("«登録拒否事由»", "#")] }).root] }).root,
+        p.leafResultBox({ state: "pending", title: "結果: 未確定 — 入力が必要です", lines: [p.contInline({ children: [txt("次の質問: "), code("基準日"), txt(", "), code("x.人.種別")] }).root, txt("+9 件の入力が結論に関わる可能性があります"), p.contInline({ children: [txt("参照した規定: "), link("«登録拒否事由»", "#")] }).root] }).root,
         p.leafResultBox({ state: "true", title: "結果: 該当する（真）", lines: [p.contInline({ children: [txt("参照した規定: "), link("«登録拒否事由»", "#"), txt(", "), link("«第二号該当»", "#")] }).root] }).root,
         p.leafResultBox({ state: "false", title: "結果: 該当しない（偽）", lines: [] }).root,
         field("基準日", undefined, p.inputText({ kind: "date", size: 0 }).root, "基準日", true),
-        p.contFieldset({ legend: "x", tag: "«銀行法».«登録申請者»", doc: "登録申請者に関する事実（第五十二条の六十一の五第一項の判断に必要なもの）。", children: [
-          field("法人である", "法人であるか。", sel(["はい", "いいえ"], "未入力"), "x.法人である", true),
+        p.leafNote({ text: "結論を左右しうる質問だけを表示します。前の回答に依存する質問は、その回答の後に現れます。" }).root,
+        p.contFieldset({ legend: "x", tag: "«銀行法».«登録申請者»", path: "x", doc: "登録申請者に関する事実（第五十二条の六十一の五第一項の判断に必要なもの）。", children: [
+          field("種別", "個人、法人（外国法人を除く。）、外国法人の別。", sel(["個人", "内国法人", "外国法人"], "未入力"), "x.人.種別", true,
+            [term("法人", "juridical person", "external", "外部用語", "これを用いる法令には定義がない用語。根拠となる法令が未符号化のため直接お尋ねします。"), term("外国法人", "foreign juridical person", "external", "外部用語")],
+            p.contInline({ children: [txt("質問の出所: "), link("«民法».«人»", "#decl"), code(".種別")] }).root),
+          field("内閣府令で定める基準に適合する財産的基礎を有する", "第一号イ", sel(["はい", "いいえ"], "未入力"), "x.財産的基礎", true,
+            [term("内閣府令で定める基準に適合する財産的基礎", "financial basis meeting the standards", "delegated", "委任事項", "他の法令（政令・府省令）に委任されており、委任先が未符号化のため直接お尋ねします。")]),
           field("役員", "第二号ロ: 役員。", p.contControlGroup({ children: [sel(["入力する"], "未入力"), editor.root] }).root, "x.役員", false),
         ] }).root,
+        p.contPar({ children: [p.inputButton({ text: "すべての入力を表示", primary: false }).root] }).root,
       ]);
     },
     mcp: () => stack([
@@ -117,6 +124,7 @@ document.addEventListener("DOMContentLoaded", () => {
       p.contPar({ children: [p.leafPill({ text: "pill" }).root, p.leafPillLink({ text: "pill link", href: "#" }).root, link("link", "#"), txt(" "), p.leafTermLink({ text: "term link", href: "#", title: "t" }).root, txt(" "), code("code"), txt(" "), p.leafAnchor({ href: "#" }).root] }).root,
       p.contPar({ children: ["cited", "covered", "partial", "none"].flatMap((s) => [p.leafStatusDot({ status: s }).root, txt(s + " ")]) }).root,
       p.leafCoverageBar({ cited: 1, covered: 2, partial: 1, none: 6, title: "" }).root,
+      ...[["defined", "定義語"], ["open", "不確定概念"], ["delegated", "委任事項"], ["external", "外部用語"]].map(([status, statusLabel]) => p.leafTermCard({ term: "用語", translation: "term", href: "#", status, statusLabel, cite: link("銀行法 2/21", "#"), note: status === "defined" ? undefined : "この用語が直接尋ねられる理由。" }).root),
       p.leafPre({ text: "pre\n  block" }).root,
     ]),
   };

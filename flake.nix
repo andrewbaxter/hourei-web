@@ -17,7 +17,7 @@
     # of one commit: immutable, and locked by content hash. To move it, put
     # the new commit ID here and run `nix flake update hourei --flake path:.`.
     hourei = {
-      url = "https://github.com/andrewbaxter/hourei/archive/f549844654b3d6330ca30efdf420429fab961fbc338f741914208fa364b4e036.tar.gz";
+      url = "https://github.com/andrewbaxter/hourei/archive/38b3df53dca6899e2d88164c182b67af6682feaa9697ba0d34350eaed120d896.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-utils.follows = "flake-utils";
       inputs.crane.follows = "crane";

@@ -4,7 +4,7 @@
 //! Output layout (under `--out`):
 //!
 //! ```text
-//! index.json          instruments with coverage counts
+//! index.json          instruments with coverage counts, and unpinned instruments
 //! corpus.json         the Lean export, verbatim
 //! law/<lawId>.json    the statute as a tree of elements with coverage status
 //! ```
@@ -106,10 +106,22 @@ pub struct IndexEntry {
     pub decls: usize,
 }
 
+/// An instrument the corpus names without pinning a revision: the home of
+/// placeholder definitions for terms other instruments borrow. It has no
+/// snapshot, so no statute text and no coverage.
+#[derive(Debug, Serialize)]
+pub struct UnpinnedEntry {
+    pub law_id: String,
+    pub title: String,
+    pub kind: horei_api::SourceKind,
+    pub decls: usize,
+}
+
 #[derive(Debug, Serialize)]
 pub struct IndexFile {
     pub generated_from: Vec<String>,
     pub instruments: Vec<IndexEntry>,
+    pub unpinned: Vec<UnpinnedEntry>,
     pub decls: usize,
     pub vectors: usize,
 }
@@ -365,9 +377,46 @@ pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
             serde_json::to_string(&law)?,
         )?;
     }
-    // Instruments the corpus cites but has no snapshot for are a problem too.
+    // Instruments the corpus cites but has no snapshot for are a problem too,
+    // unless they are declared unpinned (empty revision): those only hold
+    // placeholders for borrowed terms, and their citations cannot be checked.
+    let mut unpinned = Vec::new();
     for i in &export.instruments {
-        if !seen.contains(&i.law_id) {
+        if seen.contains(&i.law_id) {
+            continue;
+        }
+        let decls: Vec<_> = export
+            .decls
+            .iter()
+            .filter(|d| {
+                d.provision
+                    .as_ref()
+                    .map(|p| p.instrument.law_id == i.law_id)
+                    .unwrap_or(false)
+            })
+            .collect();
+        if i.revision_id.is_empty() {
+            // Anything but structures and external terms would be an
+            // encoding of a statute nobody can read here.
+            for d in &decls {
+                let placeholder = match &d.term {
+                    Some(t) => t.status == horei_api::TermStatus::External,
+                    None => !matches!(d.ir, Some(horei_api::Decl::Function { .. })),
+                };
+                if !placeholder {
+                    problems.push(format!(
+                        "{}: instrument {} ({}) is unpinned, so its rules must be `status \"external\"` terms",
+                        d.name, i.law_id, i.title
+                    ));
+                }
+            }
+            unpinned.push(UnpinnedEntry {
+                law_id: i.law_id.clone(),
+                title: i.title.clone(),
+                kind: i.kind,
+                decls: decls.len(),
+            });
+        } else {
             problems.push(format!(
                 "instrument {} ({}) has no snapshot under {}",
                 i.law_id,
@@ -379,6 +428,7 @@ pub fn generate(snapshots: &Path, corpus: &Path, out: &Path) -> Result<()> {
     let index = IndexFile {
         generated_from: sources,
         instruments: entries,
+        unpinned,
         decls: export.decls.len(),
         vectors: export.vectors.len(),
     };

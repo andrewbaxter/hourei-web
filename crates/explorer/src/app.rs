@@ -4,11 +4,11 @@
 
 use crate::js::style_export::*;
 use crate::js::{self, El};
-use horei_api::{Decl, Export, FieldKind, FormField, Value};
+use horei_api::{Decl, Export, FieldKind, FormField, TermStatus, Value};
 use horei_eval::Interpreter;
 use serde_json::Value as Json;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -411,6 +411,83 @@ fn t(key: &str) -> String {
                 "見つかりません"
             }
         }
+        "external" => {
+            if en {
+                "external"
+            } else {
+                "外部用語"
+            }
+        }
+        "termNoteExternal" => {
+            if en {
+                "Not defined by the law that uses it. Its own law is not encoded yet, so it is asked directly; once that law is encoded, the finer questions take its place."
+            } else {
+                "これを用いる法令には定義がない用語。根拠となる法令が未符号化のため直接お尋ねします。符号化されれば、より細かい質問に置き換わります。"
+            }
+        }
+        "termNoteDelegated" => {
+            if en {
+                "Left to another instrument (a Cabinet Order or Ordinance) that is not encoded yet, so it is asked directly."
+            } else {
+                "他の法令（政令・府省令）に委任されており、委任先が未符号化のため直接お尋ねします。"
+            }
+        }
+        "termNoteOpen" => {
+            if en {
+                "The law leaves this to judgment. No answer can be derived, so it is asked directly."
+            } else {
+                "法令が判断に委ねている概念。答えを導けないため直接お尋ねします。"
+            }
+        }
+        "notInCorpus" => {
+            if en {
+                "not in the corpus yet"
+            } else {
+                "未収録"
+            }
+        }
+        "declaredIn" => {
+            if en {
+                "Asked as"
+            } else {
+                "質問の出所"
+            }
+        }
+        "next" => {
+            if en {
+                "Next questions"
+            } else {
+                "次の質問"
+            }
+        }
+        "remaining" => {
+            if en {
+                "inputs may still matter"
+            } else {
+                "件の入力が結論に関わる可能性があります"
+            }
+        }
+        "showAll" => {
+            if en {
+                "Show every input"
+            } else {
+                "すべての入力を表示"
+            }
+        }
+        "showAsked" => {
+            if en {
+                "Show only what is asked"
+            } else {
+                "質問中の入力のみ表示"
+            }
+        }
+        "formIntro" => {
+            if en {
+                "Only the questions that can still change the result are shown. A question that depends on an earlier answer appears once that answer is given."
+            } else {
+                "結論を左右しうる質問だけを表示します。前の回答に依存する質問は、その回答の後に現れます。"
+            }
+        }
         _ => key,
     };
     s.to_string()
@@ -532,6 +609,21 @@ impl Data {
             .and_then(|i| i.as_array())
             .map(|a| a.iter().collect())
             .unwrap_or_default()
+    }
+
+    /// Instruments the corpus names without a snapshot: homes of external terms.
+    fn unpinned(&self) -> Vec<&Json> {
+        self.index
+            .get("unpinned")
+            .and_then(|i| i.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn has_snapshot(&self, law_id: &str) -> bool {
+        self.instruments()
+            .iter()
+            .any(|i| i.get("law_id").and_then(|x| x.as_str()) == Some(law_id))
     }
 }
 
@@ -712,6 +804,10 @@ fn link_code(name: &str) -> El {
     a
 }
 
+fn egov_href(law_id: &str) -> String {
+    format!("https://laws.e-gov.go.jp/law/{law_id}")
+}
+
 fn provision_link(p: &horei_api::Provision) -> El {
     let path = provision_path(p);
     let title = if p.instrument.title.is_empty() {
@@ -719,10 +815,61 @@ fn provision_link(p: &horei_api::Provision) -> El {
     } else {
         p.instrument.title.clone()
     };
+    if !data().has_snapshot(&p.instrument.law_id) {
+        // No snapshot to show the element in: point at e-Gov and say so.
+        return inline(vec![
+            link(&format!("{title} {path}"), &egov_href(&p.instrument.law_id)),
+            text(" "),
+            note_inline(&t("notInCorpus")),
+        ]);
+    }
     link(
         &format!("{title} {path}"),
         &law_href(&p.instrument.law_id, Some(&path)),
     )
+}
+
+fn status_key(s: TermStatus) -> &'static str {
+    match s {
+        TermStatus::Defined => "defined",
+        TermStatus::OpenTextured => "open",
+        TermStatus::Delegated => "delegated",
+        TermStatus::External => "external",
+    }
+}
+
+/// A term, shown the same way wherever it appears: the source term linked to
+/// the declaration that carries it, its translation, status and citation, and
+/// for a term nothing encoded decides, who does and why it is asked directly.
+fn term_card(
+    decl: &str,
+    term: &horei_api::Term,
+    provision: Option<&horei_api::Provision>,
+    explain: bool,
+) -> El {
+    let key = status_key(term.status);
+    let note = match term.status {
+        _ if !explain => None,
+        TermStatus::Defined => None,
+        TermStatus::OpenTextured => Some(t("termNoteOpen")),
+        TermStatus::Delegated => Some(t("termNoteDelegated")),
+        TermStatus::External => Some(t("termNoteExternal")),
+    };
+    leaf_term_card(LeafTermCardArgs {
+        term: term.source.clone(),
+        translation: term
+            .translations
+            .iter()
+            .find(|(l, _)| l == "en")
+            .or_else(|| term.translations.first())
+            .map(|(_, s)| s.clone()),
+        href: decl_href(decl),
+        status: key.into(),
+        status_label: t(key),
+        cite: provision.map(provision_link),
+        note,
+    })
+    .root
 }
 
 // ---- routing --------------------------------------------------------------------------
@@ -946,6 +1093,27 @@ fn view_index(d: &Data) -> El {
                 ),
             ]
         })
+        .chain(d.unpinned().iter().map(|i| {
+            let id = i["law_id"].as_str().unwrap_or("");
+            let title = i["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+            vec![
+                link(title, &egov_href(id)),
+                text(
+                    &i.get("kind")
+                        .and_then(|k| k.as_str())
+                        .map(kind_label)
+                        .unwrap_or_default(),
+                ),
+                note_inline(&t("notInCorpus")),
+                note_inline(&t("external")),
+                text(
+                    &i.get("decls")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0)
+                        .to_string(),
+                ),
+            ]
+        }))
         .collect();
     let table = cont_table(ContTableArgs {
         headers: vec![
@@ -1230,29 +1398,7 @@ fn view_decl(d: &Data, name: &str) -> El {
     }
     if let Some(term) = &decl.term {
         labels.push(t("term"));
-        let mut parts = vec![text(&term.source), text(" ")];
-        for (l, s) in &term.translations {
-            parts.push(
-                leaf_pill(LeafPillArgs {
-                    text: format!("{l}: {s}"),
-                    title: None,
-                })
-                .root,
-            );
-        }
-        let status = match term.status {
-            horei_api::TermStatus::OpenTextured => t("open"),
-            horei_api::TermStatus::Delegated => t("delegated"),
-            horei_api::TermStatus::Defined => t("defined"),
-        };
-        parts.push(
-            leaf_pill(LeafPillArgs {
-                text: status,
-                title: None,
-            })
-            .root,
-        );
-        values.push(inline(parts));
+        values.push(term_card(name, term, None, true));
     }
     labels.push(t("kind"));
     let ir_pill = match (&decl.ir, &decl.ir_error) {
@@ -1378,6 +1524,21 @@ struct FormState {
     inputs: RefCell<BTreeMap<String, Value>>,
 }
 
+/// Which inputs the person has answered, and whether everything is shown.
+#[derive(Default)]
+struct Asked {
+    touched: RefCell<BTreeSet<String>>,
+    show_all: Cell<bool>,
+}
+
+/// Is `inner` the input at `outer` or somewhere inside it?
+fn path_within(inner: &str, outer: &str) -> bool {
+    inner
+        .strip_prefix(outer)
+        .map(|rest| rest.is_empty() || rest.starts_with(['.', '[', '?']))
+        .unwrap_or(false)
+}
+
 fn view_form(d: &Rc<Data>, name: &str) -> El {
     let Some(decl) = d.decl(name) else {
         return note(&format!("{}: {name}", t("notFound")));
@@ -1394,15 +1555,17 @@ fn view_form(d: &Rc<Data>, name: &str) -> El {
     let state = Rc::new(FormState {
         inputs: RefCell::new(BTreeMap::new()),
     });
+    let asked = Rc::new(Asked::default());
     let result_slot = stack(vec![]);
     let fields = stack(vec![]);
     let refresh: Rc<dyn Fn()> = {
-        let (d, state, result_slot, fields, name) = (
+        let (d, state, result_slot, fields, name, asked) = (
             d.clone(),
             state.clone(),
             result_slot.clone(),
             fields.clone(),
             name.to_string(),
+            asked.clone(),
         );
         Rc::new(move || {
             let r = Interpreter::new(&d.export).evaluate(&name, &state.inputs.borrow());
@@ -1419,12 +1582,22 @@ fn view_form(d: &Rc<Data>, name: &str) -> El {
                     .map(|_| ())
                     .unwrap(),
                 Ok(ev) => {
-                    let needed: Vec<String> = ev.needed.iter().map(ToString::to_string).collect();
+                    // Ask what can be asked now; keep what was answered in
+                    // view; leave the rest out until it is its turn.
+                    let next: Vec<String> = ev.next.iter().map(ToString::to_string).collect();
+                    let show_all = asked.show_all.get();
+                    let touched = asked.touched.borrow();
                     if let Ok(list) = fields.query_selector_all("[data-path]") {
                         for i in 0..list.length() {
                             if let Some(el) = list.get(i).and_then(|n| n.dyn_into::<El>().ok()) {
                                 let p = el.get_attribute("data-path").unwrap_or_default();
-                                js::set_class(&el, &needed_class, needed.contains(&p));
+                                js::set_class(&el, &needed_class, next.contains(&p));
+                                let shown = show_all
+                                    || next
+                                        .iter()
+                                        .chain(touched.iter())
+                                        .any(|q| path_within(q, &p));
+                                js::set_hidden(&el, !shown);
                             }
                         }
                     }
@@ -1434,15 +1607,19 @@ fn view_form(d: &Rc<Data>, name: &str) -> El {
                         _ => ("pending", t("pending")),
                     };
                     let mut lines = Vec::new();
-                    if state_s == "pending" && !needed.is_empty() {
-                        let mut parts = vec![text(&format!("{}: ", t("needed")))];
-                        for (i, p) in needed.iter().enumerate() {
+                    if state_s == "pending" && !next.is_empty() {
+                        let mut parts = vec![text(&format!("{}: ", t("next")))];
+                        for (i, p) in next.iter().enumerate() {
                             if i > 0 {
                                 parts.push(text(", "));
                             }
                             parts.push(code(p));
                         }
                         lines.push(inline(parts));
+                        let later = ev.needed.len().saturating_sub(next.len());
+                        if later > 0 {
+                            lines.push(text(&format!("+{later} {}", t("remaining"))));
+                        }
                     }
                     let mut parts = vec![text(&format!("{}: ", t("consulted")))];
                     for (i, c) in ev.consulted.iter().enumerate() {
@@ -1476,10 +1653,27 @@ fn view_form(d: &Rc<Data>, name: &str) -> El {
             refresh2();
         });
         fields
-            .append_child(&render_field(d, f, &f.name, set))
+            .append_child(&render_field(d, &asked, f, &f.name, set))
             .unwrap();
     }
     refresh();
+    let toggle = input_button(InputButtonArgs {
+        text: t("showAll"),
+        primary: false,
+    })
+    .root;
+    {
+        let (asked, refresh, toggle2) = (asked.clone(), refresh.clone(), toggle.clone());
+        js::on(&toggle, "click", move |_| {
+            asked.show_all.set(!asked.show_all.get());
+            toggle2.set_text_content(Some(&t(if asked.show_all.get() {
+                "showAsked"
+            } else {
+                "showAll"
+            })));
+            refresh();
+        });
+    }
     let mut out = vec![
         page_title(PageTitleArgs {
             title: String::new(),
@@ -1493,8 +1687,13 @@ fn view_form(d: &Rc<Data>, name: &str) -> El {
     if let Some(doc) = &decl.doc {
         out.push(par(vec![text(doc)]));
     }
+    if let Some(term) = &decl.term {
+        out.push(term_card(name, term, None, true));
+    }
     out.push(result_slot);
+    out.push(note(&t("formIntro")));
     out.push(fields);
+    out.push(par(vec![toggle]));
     stack(out)
 }
 
@@ -1511,7 +1710,19 @@ fn select(values: &[(&str, String)], unknown: bool, on_change: impl Fn(String) +
 }
 
 /// One input, with `set(Some(value))` on change and `set(None)` for unknown.
-fn render_field(d: &Rc<Data>, f: &FormField, path: &str, set: Setter) -> El {
+fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set: Setter) -> El {
+    // An answer (or its withdrawal) at this input keeps the input in view.
+    // Records announce themselves while the form is being built; that is not
+    // an answer, and only inputs with a control of their own count.
+    let set: Setter = if matches!(f.kind, FieldKind::Record { .. }) {
+        set
+    } else {
+        let (asked, path) = (asked.clone(), path.to_string());
+        Rc::new(move |v| {
+            asked.touched.borrow_mut().insert(path.clone());
+            set(v)
+        })
+    };
     let control: El = match &f.kind {
         FieldKind::Bool => select(&[("true", t("yes")), ("false", t("no"))], true, move |v| {
             set(match v.as_str() {
@@ -1617,8 +1828,14 @@ fn render_field(d: &Rc<Data>, f: &FormField, path: &str, set: Setter) -> El {
                     emit();
                 })
             };
-            sub.append_child(&render_field(d, inner, &format!("{path}?"), inner_set))
-                .unwrap();
+            sub.append_child(&render_field(
+                d,
+                asked,
+                inner,
+                &format!("{path}?"),
+                inner_set,
+            ))
+            .unwrap();
             cont_control_group(ContControlGroupArgs {
                 children: vec![sel, sub],
             })
@@ -1649,8 +1866,9 @@ fn render_field(d: &Rc<Data>, f: &FormField, path: &str, set: Setter) -> El {
             };
             let redraw: Redraw = Rc::new(RefCell::new(None));
             {
-                let (d, elem, f_name, path, items, emit, redraw_ref, items_el) = (
+                let (d, asked, elem, f_name, path, items, emit, redraw_ref, items_el) = (
                     d.clone(),
+                    asked.clone(),
                     (**elem).clone(),
                     f.name.clone(),
                     path.to_string(),
@@ -1672,7 +1890,7 @@ fn render_field(d: &Rc<Data>, f: &FormField, path: &str, set: Setter) -> El {
                         });
                         let mut sub = elem.clone();
                         sub.name = format!("{f_name}[{i}]");
-                        let body = render_field(&d, &sub, &format!("{path}[{i}]"), set_i);
+                        let body = render_field(&d, &asked, &sub, &format!("{path}[{i}]"), set_i);
                         let row = cont_list_row(ContListRowArgs {
                             remove_label: t("remove"),
                             body,
@@ -1739,6 +1957,7 @@ fn render_field(d: &Rc<Data>, f: &FormField, path: &str, set: Setter) -> El {
                 });
                 kids.push(render_field(
                     d,
+                    asked,
                     sub,
                     &format!("{path}.{}", sub.name),
                     set_sub,
@@ -1751,13 +1970,41 @@ fn render_field(d: &Rc<Data>, f: &FormField, path: &str, set: Setter) -> El {
                 tag: Some(ty),
                 doc: f.doc.clone(),
                 children: kids,
+                path: path.to_string(),
             })
             .root;
         }
     };
+    // Where the question comes from: the structure that declares the input
+    // and the provision that structure cites.
+    let source = f.fact.as_ref().map(|fact| {
+        let mut parts = vec![
+            text(&format!("{}: ", t("declaredIn"))),
+            link_code(&fact.owner),
+            code(&format!(".{}", fact.field)),
+        ];
+        if let Some(p) = d.decl(&fact.owner).and_then(|o| o.provision.as_ref()) {
+            parts.push(text(" — "));
+            parts.push(provision_link(p));
+        }
+        inline(parts)
+    });
     cont_form_field(ContFormFieldArgs {
         name: f.name.clone(),
         doc: f.doc.clone(),
+        terms: f
+            .terms
+            .iter()
+            .enumerate()
+            .map(|(i, ft)| {
+                // Say what a status means once per input, on its last card.
+                let last = !f.terms[i + 1..]
+                    .iter()
+                    .any(|later| later.term.status == ft.term.status);
+                term_card(&ft.decl, &ft.term, ft.provision.as_ref(), last)
+            })
+            .collect(),
+        source,
         control,
         path: path.to_string(),
     })
@@ -2021,7 +2268,7 @@ fn view_ai(d: &Rc<Data>) -> El {
         .collect();
     let system = format!(
         "You are the assistant of a Japanese-law explorer whose statutes are encoded in Lean 4, one definition per provision. Laws loaded: {}.\n\
-Answer from the tools, not from memory: search or get_provision for statute text, get_declaration for the Lean, get_form then evaluate to decide a rule on given facts. Every legal statement must cite law_id and path and give the link as \"#/law/<law_id>/<path>\"; declarations link as \"#/decl/<name>\". When evaluate returns \"needed\", ask the user for exactly those inputs. Say when something is not encoded yet rather than guessing. Reply in the user's language; keep Japanese statutory terms in Japanese with a gloss.",
+Answer from the tools, not from memory: search or get_provision for statute text, get_declaration for the Lean, get_form then evaluate to decide a rule on given facts. An input's \"terms\" in get_form are the terms that input alone decides; status external, delegated or open means nothing encoded decides the term, so ask the user and say which it is. Every legal statement must cite law_id and path and give the link as \"#/law/<law_id>/<path>\"; declarations link as \"#/decl/<name>\". When evaluate returns no value, ask the user for the inputs under \"next\" (those under \"needed\" but not \"next\" depend on answers still missing), then evaluate again. Say when something is not encoded yet rather than guessing. Reply in the user's language; keep Japanese statutory terms in Japanese with a gloss.",
         laws_titles.join("; ")
     );
     let d2 = d.clone();
@@ -2097,6 +2344,6 @@ const TOOL_DEFS: &str = r#"[
  {"name":"search","description":"Search statute text (titles, captions, sentences) and declarations (names, terms, translations, docstrings). Returns provisions with citation paths and declarations with names.","input_schema":{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer","default":20}}}},
  {"name":"get_provision","description":"One element of a law by citation path (e.g. law_id 356AC0000000059, path 52_61_5/1/1/3): its text, children, and the declarations that encode it.","input_schema":{"type":"object","required":["law_id","path"],"properties":{"law_id":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer","default":2}}}},
  {"name":"get_declaration","description":"A Lean declaration by full name: citation, term, docstring, Lean source, IR, dependencies and the declarations using it.","input_schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}},
- {"name":"get_form","description":"The inputs a rule needs, as a tree of typed fields with docstrings.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"}}}},
- {"name":"evaluate","description":"Evaluate a rule. Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":5}, {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, {\"ctor\":{\"ty\":T,\"name\":N}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Omit a parameter or field, or pass \"unknown\", for inputs you do not know; the result then lists the inputs that still matter under \"needed\" instead of a value.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"},"inputs":{"type":"object","additionalProperties":true}}}}
+ {"name":"get_form","description":"The inputs a rule needs, as a tree of typed fields with docstrings. A field's `fact` (owning structure and field) identifies the question across rules; its `terms` are the terms that input alone decides, with status and citation.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"}}}},
+ {"name":"evaluate","description":"Evaluate a rule. Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":5}, {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, {\"ctor\":{\"ty\":T,\"name\":N}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Omit a parameter or field, or pass \"unknown\", for inputs you do not know; the result then has no value and lists the inputs that still matter under \"needed\", and under \"next\" the ones to ask now (the rest wait on those answers).","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"},"inputs":{"type":"object","additionalProperties":true}}}}
 ]"#;

@@ -96,6 +96,10 @@ const FUNCS: &[Func] = &[
     Func { name: "leafAnchor", args: &[("href", Str)], rets: &[] },
     Func { name: "leafPill", args: &[("text", Str), ("title", OptStr)], rets: &[] },
     Func { name: "leafPillLink", args: &[("text", Str), ("href", Str)], rets: &[] },
+    // A term wherever it appears (declaration page, form question, lists): the source term linked to
+    // its definition, translation, status and citation. status: defined, open, delegated, external.
+    // note says what the status means for the reader (who decides the term, why it is asked directly).
+    Func { name: "leafTermCard", args: &[("term", Str), ("translation", OptStr), ("href", Str), ("status", Str), ("statusLabel", Str), ("cite", OptEl), ("note", OptStr)], rets: &[] },
     Func { name: "leafCodeInline", args: &[("text", Str)], rets: &[] },
     Func { name: "leafCodeBlock", args: &[("children", ArrEl)], rets: &[] },
     Func { name: "leafPre", args: &[("text", Str)], rets: &[] },
@@ -119,11 +123,12 @@ const FUNCS: &[Func] = &[
     // ---- graph
     Func { name: "leafDepGraph", args: &[("depLabels", ArrStr), ("depHrefs", ArrStr), ("center", Str), ("centerHref", Str), ("usedLabels", ArrStr), ("usedHrefs", ArrStr)], rets: &[] },
     // ---- forms
-    Func { name: "contFormField", args: &[("name", Str), ("doc", OptStr), ("control", El), ("path", Str)], rets: &[] },
+    // terms: the leafTermCards of terms this input alone decides; source: where the input is declared.
+    Func { name: "contFormField", args: &[("name", Str), ("doc", OptStr), ("terms", ArrEl), ("source", OptEl), ("control", El), ("path", Str)], rets: &[] },
     Func { name: "inputSelect", args: &[("values", ArrStr), ("labels", ArrStr), ("unknownLabel", OptStr)], rets: &[] },
     Func { name: "inputText", args: &[("kind", Str), ("placeholder", OptStr), ("value", OptStr), ("size", Num)], rets: &[] },
     Func { name: "inputTextArea", args: &[("placeholder", Str), ("rows", Num)], rets: &[] },
-    Func { name: "contFieldset", args: &[("legend", Str), ("tag", OptStr), ("doc", OptStr), ("children", ArrEl)], rets: &[] },
+    Func { name: "contFieldset", args: &[("legend", Str), ("tag", OptStr), ("doc", OptStr), ("children", ArrEl), ("path", Str)], rets: &[] },
     Func { name: "contListEditor", args: &[("addLabel", Str)], rets: &[("items", El), ("add", El)] },
     Func { name: "contListRow", args: &[("removeLabel", Str), ("body", El)], rets: &[("remove", El)] },
     Func { name: "leafResultBox", args: &[("state", Str), ("title", Str), ("lines", ArrEl)], rets: &[] },

@@ -164,6 +164,30 @@
   presentation.leafPillLink = (args) => ({
     root: e("a", { href: args.href, textContent: args.text }, { styles_: [classPill, ss(uniq("pill_link"), { "": (s) => { s.textDecoration = "none"; s.border = `1px solid ${varCLine}`; }, ":hover": (s) => { s.borderColor = varCAccent; } })] }),
   });
+  const varCExternal = vs(uniq("c_external"), "#6a3fa0", "#c5a3f0");
+  const varCDelegated = vs(uniq("c_delegated"), "#9a5b00", "#f0b860");
+  const termStatusColor = { open: varCDelegated, delegated: varCDelegated, external: varCExternal };
+  presentation.leafTermCard = (args) => {
+    const status = e("span", { textContent: args.statusLabel }, { styles_: [classPill] });
+    if (termStatusColor[args.status]) { status.style.color = termStatusColor[args.status]; status.style.border = `1px solid ${termStatusColor[args.status]}`; status.style.background = "transparent"; }
+    return {
+      root: e("span", {}, {
+        styles_: [ss(uniq("term_card"), {
+          "": (s) => { s.display = "block"; s.fontSize = ".85rem"; s.margin = `${pXS} 0`; s.paddingLeft = pS; s.borderLeft = `2px solid ${varCLine}`; },
+          " > .head": (s) => { s.display = "flex"; s.gap = pS; s.alignItems = "baseline"; s.flexWrap = "wrap"; },
+          " > .head > a.term": (s) => { s.fontWeight = "600"; s.textDecoration = "underline dotted"; s.color = "inherit"; },
+          " > .head > a.term:hover": (s) => { s.color = varCAccent; },
+        })],
+        children_: [
+          e("span", { className: "head" }, { children_: [
+            e("a", { className: "term", href: args.href, textContent: args.term }),
+            args.translation ? e("span", { textContent: args.translation }, { styles_: [classMuted] }) : null,
+            status, args.cite] }),
+          args.note ? e("span", { textContent: args.note }, { styles_: [classMuted, ss(uniq("term_note"), { "": (s) => { s.display = "block"; } })] }) : null,
+        ],
+      }),
+    };
+  };
   presentation.leafCodeInline = (args) => ({ root: e("code", { textContent: args.text }) });
   const classPre = ss(uniq("pre"), { "": (s) => { s.background = varCSurface; s.padding = pM; s.overflowX = "auto"; s.borderRadius = radius; s.fontFamily = varFMono; s.fontSize = ".92em"; s.whiteSpace = "pre"; } });
   presentation.leafCodeBlock = (args) => ({ root: e("pre", {}, { styles_: [classPre], children_: args.children }) });
@@ -295,7 +319,10 @@
   presentation.contFormField = (args) => ({
     root: e("div", { "data-path": args.path }, {
       styles_: [ss(uniq("field"), { "": (s) => { s.margin = `${pS} 0`; s.padding = `${pXS} ${pS}`; s.borderRadius = radius; }, " > label": (s) => { s.display = "block"; } })],
-      children_: [e("label", {}, { children_: [document.createTextNode(args.name), args.doc ? e("span", { textContent: args.doc }, { styles_: [classMuted, ss(uniq("field_doc"), { "": (s) => { s.display = "block"; s.fontSize = ".85rem"; } })] }) : null] }), args.control],
+      children_: [e("label", {}, { children_: [document.createTextNode(args.name), args.doc ? e("span", { textContent: args.doc }, { styles_: [classMuted, ss(uniq("field_doc"), { "": (s) => { s.display = "block"; s.fontSize = ".85rem"; } })] }) : null] }),
+        ...args.terms,
+        args.source ? e("div", {}, { styles_: [classMuted, ss(uniq("field_source"), { "": (s) => { s.fontSize = ".8rem"; } })], children_: [args.source] }) : null,
+        args.control],
     }),
   });
   const classControl = ss(uniq("control"), { "": (s) => { s.marginTop = pXS; s.padding = `${pXS} ${pS}`; s.border = `1px solid ${varCLine}`; s.borderRadius = radius; s.background = varCBg; s.color = varCFg; } });
@@ -308,7 +335,7 @@
   presentation.inputText = (args) => ({ root: e("input", { type: args.kind, placeholder: args.placeholder, value: args.value ?? "", size: args.size || undefined, min: args.kind === "number" ? "0" : undefined, step: args.kind === "number" ? "1" : undefined }, { styles_: [classControl] }) });
   presentation.inputTextArea = (args) => ({ root: e("textarea", { placeholder: args.placeholder, rows: args.rows }, { styles_: [classControl, ss(uniq("textarea"), { "": (s) => { s.width = "100%"; s.maxWidth = "48rem"; s.boxSizing = "border-box"; } })] }) });
   presentation.contFieldset = (args) => ({
-    root: e("fieldset", {}, {
+    root: e("fieldset", { "data-path": args.path }, {
       styles_: [ss(uniq("fieldset"), { "": (s) => { s.border = `1px solid ${varCLine}`; s.borderRadius = radius; s.margin = `${pS} 0`; s.padding = `${pS} ${pM}`; }, " > legend": (s) => { s.fontWeight = "600"; } })],
       children_: [e("legend", {}, { children_: [document.createTextNode(args.legend + " "), args.tag ? e("span", { textContent: args.tag }, { styles_: [classMuted] }) : null] }),
         args.doc ? e("div", { textContent: args.doc }, { styles_: [classMuted, ss(uniq("fieldset_doc"), { "": (s) => { s.fontSize = ".85rem"; } })] }) : null, ...args.children],

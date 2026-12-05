@@ -34,8 +34,9 @@ struct Tool {
 const INPUT_FORMAT: &str = "Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":5}, \
 {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, \
 {\"ctor\":{\"ty\":T,\"name\":N}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Omit a parameter or \
-field, or pass \"unknown\", for inputs you do not know; the result then lists the inputs that still \
-matter under `needed` instead of a value.";
+field, or pass \"unknown\", for inputs you do not know; the result then has no value and lists the \
+inputs that still matter under `needed`, and under `next` the ones to ask now (the rest wait on those \
+answers: a question about a corporation's officers is not asked before it is known to be a corporation).";
 
 fn tools() -> Vec<Tool> {
     vec![
@@ -70,7 +71,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "get_form",
-            description: "The inputs a rule needs, as a tree of typed fields with their docstrings (what a form would ask).",
+            description: "The inputs a rule needs, as a tree of typed fields with their docstrings (what a form would ask). A field's `fact` (owning structure and field) identifies the question across rules; its `terms` are the terms that input alone decides, with status and citation. Status external, delegated or open means nothing encoded decides the term yet, so it has to be asked.",
             input_schema: json!({"type":"object","required":["rule"],"properties":{"rule":{"type":"string"}}}),
         },
         Tool {
@@ -137,7 +138,7 @@ impl Service {
                 "protocolVersion": params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or(PROTOCOL_VERSION),
                 "capabilities": {"tools": {}, "resources": {}},
                 "serverInfo": {"name": "horei", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Japanese law encoded in Lean 4. Use search/get_provision for statute text with citation paths, get_declaration for the Lean, get_form + evaluate to run a rule; every answer should cite law_id and path."
+                "instructions": "Japanese law encoded in Lean 4. Use search/get_provision for statute text with citation paths, get_declaration for the Lean, get_form + evaluate to run a rule, asking the user for the inputs evaluate lists under `next`; every answer should cite law_id and path."
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools()})),
