@@ -376,7 +376,7 @@
   presentation.leafResultBox = (args) => ({
     root: e("div", {}, {
       styles_: [ss(uniq("result"), { "": (s) => { s.padding = pM; s.borderRadius = radius; s.margin = `${pM} 0`; s.border = `1px solid ${varCLine}`; } }),
-        args.state === "true" ? ss(uniq("result_true"), { "": (s) => { s.background = varCTrue; } }) : args.state === "false" ? ss(uniq("result_false"), { "": (s) => { s.background = varCFalse; } }) : ss(uniq("result_pending"), { "": (s) => { s.background = varCNeeded; } })],
+        args.state === "true" ? ss(uniq("result_true"), { "": (s) => { s.background = varCTrue; } }) : args.state === "false" ? ss(uniq("result_false"), { "": (s) => { s.background = varCFalse; } }) : args.state === "unknown" ? ss(uniq("result_unknown"), { "": (s) => { s.background = varCNeeded; } }) : ss(uniq("result_value"), { "": (s) => { s.background = varCSurface; } })],
       children_: [e("h3", { textContent: args.title }), ...args.lines.map((l) => e("p", {}, { styles_: [classMuted, ss(uniq("result_line"), { "": (s) => { s.margin = `${pXS} 0`; } })], children_: [l] }))],
     }),
   });

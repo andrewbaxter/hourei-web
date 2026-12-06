@@ -1,7 +1,7 @@
 //! Nix builds as part of the deployment.
 //!
-//! The flake is evaluated when the graph is built (`nix eval`, no building),
-//! which gives each artifact's derivation and output path. The derivation is
+//! `default.nix` is instantiated when the graph is built (`nix-instantiate`,
+//! no building), which gives each artifact's derivation and output path. The derivation is
 //! an input of the resource that needs it, so the graph sees a change exactly
 //! when the build would produce something new, and `diff` needs no build at
 //! all. Building (`nix-store --realise`) happens when the resource is created.
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::process::Stdio;
 use tokio::process::Command;
 
-/// One evaluated flake output.
+/// One instantiated attribute of `default.nix`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Derivation {
     /// `/nix/store/…drv`, the recipe.
@@ -20,27 +20,42 @@ pub struct Derivation {
     pub out: String,
 }
 
-/// Evaluate `<flake>#<attr>` (for the current system).
-pub async fn eval(flake: &str, attr: &str) -> anyhow::Result<Derivation> {
-    let installable = format!("{flake}#{attr}");
-    let out = Command::new("nix")
-        .args([
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "eval",
-            "--json",
-            &installable,
-            "--apply",
-            "d: { drv = d.drvPath; out = d.outPath; }",
-        ])
-        .stderr(Stdio::inherit())
-        .output()
-        .await
-        .map_err(|e| anyhow::anyhow!("running nix: {e} (is it on PATH?)"))?;
-    if !out.status.success() {
-        anyhow::bail!("nix eval {installable} failed ({})", out.status);
-    }
-    Ok(serde_json::from_slice(&out.stdout)?)
+/// Instantiate attribute `attr` of the Nix file (or directory holding
+/// `default.nix`) at `nix`: its derivation, and the output path building it
+/// gives.
+pub async fn eval(nix: &str, attr: &str) -> anyhow::Result<Derivation> {
+    let run = |program: &'static str, args: Vec<String>| async move {
+        let out = Command::new(program)
+            .args(&args)
+            .stderr(Stdio::inherit())
+            .output()
+            .await
+            .map_err(|e| anyhow::anyhow!("running {program}: {e} (is nix on PATH?)"))?;
+        if !out.status.success() {
+            anyhow::bail!("{program} {} failed ({})", args.join(" "), out.status);
+        }
+        let text = String::from_utf8(out.stdout)
+            .map_err(|e| anyhow::anyhow!("{program} printed non-UTF-8: {e}"))?;
+        let mut lines = text.lines();
+        match (lines.next(), lines.next()) {
+            (Some(path), None) if path.starts_with('/') => Ok(path.to_string()),
+            _ => anyhow::bail!(
+                "{program} {}: expected one store path, got {text:?}",
+                args.join(" ")
+            ),
+        }
+    };
+    let drv = run(
+        "nix-instantiate",
+        vec![nix.into(), "-A".into(), attr.into()],
+    )
+    .await?;
+    let out = run(
+        "nix-store",
+        vec!["--query".into(), "--outputs".into(), drv.clone()],
+    )
+    .await?;
+    Ok(Derivation { drv, out })
 }
 
 /// Build a derivation (a no-op when its output is already in the store or a
@@ -60,7 +75,7 @@ pub async fn realise(drv: &str) -> Result<(), OpError> {
 }
 
 // Something nix builds that the deployment waits for, without using its
-// output: the flake's checks, so a failing test stops the deploy.
+// output: the checks, so a failing test stops the deploy.
 resource! {
     #[type_id = "horei:nix_build"]
     pub NixBuild;

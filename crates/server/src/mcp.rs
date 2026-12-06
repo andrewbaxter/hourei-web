@@ -12,7 +12,6 @@ use horei_eval::Interpreter;
 use serde::Serialize;
 use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -54,12 +53,17 @@ struct Tool {
     input_schema: Json,
 }
 
-const INPUT_FORMAT: &str = "Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":5}, \
+const INPUT_FORMAT: &str = "Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":\"5\"}, \
+{\"int\":\"-2\"}, {\"rat\":\"1/20\"} (or exact decimals such as {\"rat\":\"0.05\"}), \
 {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, \
-{\"ctor\":{\"ty\":T,\"name\":N}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Omit a parameter or \
-field, or pass \"unknown\", for inputs you do not know; the result then has no value and lists the \
+{\"ctor\":{\"ty\":T,\"name\":N,\"args\":[V,...]}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. \
+Numeric strings are arbitrary precision and exact; outputs always use them. Legacy small JSON numbers are accepted as numeric inputs. Omit a parameter or \
+field, or pass \"unknown\", for inputs you do not know; the result is then unknown and lists the \
 inputs that still matter under `needed`, and under `next` the ones to ask now (the rest wait on those \
-answers: a question about a corporation's officers is not asked before it is known to be a corporation).";
+answers: a question about a corporation's officers is not asked before it is known to be a corporation). \
+Unknown means more information is needed: never treat it as false, zero or none. A top-level none is a \
+known absence of a result (N/A) when the function's legal definition specifies that meaning. Qualify \
+N/A as being under the selected encoded rules, especially when relevant law is not encoded yet.";
 
 fn tools() -> Vec<Tool> {
     vec![
@@ -127,50 +131,64 @@ fn with_view_args(mut t: Json) -> Json {
     t
 }
 
+/// A file of a content version as text.
+fn text<'f>(files: &'f BTreeMap<String, Vec<u8>>, path: &str) -> Result<&'f str> {
+    let bytes = files
+        .get(path)
+        .with_context(|| format!("{path} is missing"))?;
+    std::str::from_utf8(bytes).with_context(|| format!("{path} is not UTF-8"))
+}
+
 fn err(code: i64, message: impl ToString) -> Json {
     json!({"code": code, "message": message.to_string()})
 }
 
 impl Service {
-    /// Load from a directory produced by `horei site` (corpus.json, index.json,
-    /// law/*.json, and the same under view/<id>/ for every view).
-    pub fn load(data: &Path) -> Result<Self> {
-        let corpus = std::fs::read_to_string(data.join("corpus.json"))
-            .with_context(|| format!("reading {}", data.join("corpus.json").display()))?;
-        let full = Export::from_json(&corpus).context("corpus.json does not match horei-api")?;
+    /// Build from a content version's files (as `horei-site generate` writes
+    /// them: corpus.json, index.json, law/*.json, and the same under
+    /// view/<id>/ for every view). A missing or malformed file is an error.
+    pub fn from_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Self> {
+        let full = Export::from_json(text(files, "corpus.json")?).context("corpus.json")?;
         let base = Export {
             views: Vec::new(),
             conflicts: Vec::new(),
             ..full.clone()
         };
-        let mut service = Self::state(base, data)?;
+        let mut service = Self::state(base, files, "")?;
         for v in &full.views {
-            let export = full.view(&v.id).expect("view exists");
+            let export = full
+                .view(&v.id)
+                .with_context(|| format!("view {} of corpus.json", v.id))?;
             service.views.insert(
                 v.id.clone(),
-                Self::state(export, &data.join("view").join(&v.id))?,
+                Self::state(export, files, &format!("view/{}/", v.id))?,
             );
         }
         service.full = full;
         Ok(service)
     }
 
-    fn state(export: Export, data: &Path) -> Result<Self> {
-        let index = std::fs::read_to_string(data.join("index.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(Json::Null);
+    fn state(export: Export, files: &BTreeMap<String, Vec<u8>>, prefix: &str) -> Result<Self> {
+        let index_path = format!("{prefix}index.json");
+        let index: Json = serde_json::from_str(text(files, &index_path)?)
+            .with_context(|| format!("{index_path} is not JSON"))?;
+        let law_dir = format!("{prefix}law/");
         let mut laws = BTreeMap::new();
-        if let Ok(rd) = std::fs::read_dir(data.join("law")) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().map(|x| x == "json").unwrap_or(false) {
-                    let v: Json = serde_json::from_str(&std::fs::read_to_string(&p)?)?;
-                    if let Some(id) = v.get("law_id").and_then(|x| x.as_str()) {
-                        laws.insert(id.to_string(), v);
-                    }
-                }
+        for (path, bytes) in files.range(law_dir.clone()..) {
+            let Some(name) = path.strip_prefix(&law_dir) else {
+                break;
+            };
+            if name.contains('/') || !name.ends_with(".json") {
+                continue;
             }
+            let v: Json =
+                serde_json::from_slice(bytes).with_context(|| format!("{path} is not JSON"))?;
+            let id = v
+                .get("law_id")
+                .and_then(|x| x.as_str())
+                .with_context(|| format!("{path} has no law_id"))?
+                .to_string();
+            laws.insert(id, v);
         }
         let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for d in &export.decls {

@@ -1,7 +1,7 @@
 //! `horei-deploy`: the Cloud Run deployment as an adastra program.
 //!
-//! Everything the deployment does happens here, so CI only runs this: the
-//! flake is evaluated (no build) for the image and the checks, and the graph
+//! Everything the deployment does happens here, so CI only runs this:
+//! default.nix is instantiated (no build) for the image and the checks, and the graph
 //! builds them when they changed (see `nix.rs`), checks before pushing.
 //!
 //! State lives in a GCS bucket (locked and revisioned by object generation).
@@ -57,14 +57,19 @@ struct Cli {
     /// Service name (also the Artifact Registry repository).
     #[arg(long, env = "HOREI_SERVICE", default_value = "horei")]
     name: String,
-    /// Flake whose `image` is deployed and whose `deploy-checks` must build
-    /// first. Evaluated, then built by the graph only when it changed.
-    #[arg(long, env = "HOREI_FLAKE", default_value = "path:.")]
-    flake: String,
-    /// Deploy without building the flake's checks first.
+    /// Bucket hourei's CI publishes the corpus content to; default
+    /// `<project>-content`.
+    #[arg(long, env = "HOREI_CONTENT_BUCKET")]
+    content_bucket: Option<String>,
+    /// Nix file (or directory with `default.nix`) whose `image` is deployed
+    /// and whose `checks` must build first. Instantiated, then built by
+    /// the graph only when it changed.
+    #[arg(long, env = "HOREI_NIX", default_value = ".")]
+    nix: String,
+    /// Deploy without building the checks first.
     #[arg(long)]
     skip_checks: bool,
-    /// Push this docker archive instead of building the flake's image.
+    /// Push this docker archive instead of building the image.
     #[arg(long, env = "HOREI_IMAGE", conflicts_with = "image_ref")]
     image: Option<PathBuf>,
     /// Run an existing public image instead of pushing one (testing).
@@ -159,7 +164,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let tokens = auth::Tokens::from_env().map(Arc::new);
     let project = cli.project.clone();
-    // Only these build the graph from the flake; the rest work on the state.
+    // Only these build the graph from default.nix; the rest work on the state.
     let needs_image = matches!(cli.cmd, Cmd::Apply | Cmd::Diff { .. });
     let image = match (&cli.image, &cli.image_ref) {
         (Some(p), _) => ImageSource::Archive(
@@ -170,7 +175,7 @@ async fn main() -> Result<()> {
         ),
         (None, Some(r)) => ImageSource::Reference(r.clone()),
         (None, None) if needs_image => ImageSource::Build(
-            nix::eval(&cli.flake, "image")
+            nix::eval(&cli.nix, "image")
                 .await
                 .context("evaluating the image")?,
         ),
@@ -178,7 +183,7 @@ async fn main() -> Result<()> {
     };
     let checks = if needs_image && !cli.skip_checks && cli.image_ref.is_none() {
         Some(
-            nix::eval(&cli.flake, "deploy-checks")
+            nix::eval(&cli.nix, "checks")
                 .await
                 .context("evaluating the checks")?,
         )
@@ -197,6 +202,10 @@ async fn main() -> Result<()> {
             zone_project: cli.dns_project.clone().unwrap_or_default(),
         }),
         checks,
+        content_bucket: cli
+            .content_bucket
+            .clone()
+            .unwrap_or_else(|| format!("{project}-content")),
     };
 
     let store = match &cli.state_file {
@@ -257,10 +266,8 @@ async fn main() -> Result<()> {
             (None, _) if *against_sanitized => bail!("--against-sanitized needs a bucket store"),
             (None, _) => store.load_state().await?,
         };
-        let report = adastra::diff_with(&graph, &state, &registry, &options)
-            .await?
-            .to_string();
-        println!("{report}");
+        let report = adastra::diff_with(&graph, &state, &registry, &options).await?;
+        println!("{}", github::render(&report));
         let body = github::body(&report);
         github::summarize(&body)?;
         if *comment {

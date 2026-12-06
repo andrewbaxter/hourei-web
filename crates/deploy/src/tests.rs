@@ -1,7 +1,7 @@
 //! Tests that need no Google account: the graph's shape and ordering with
 //! mock resources, the sanitized-state round trip, the GCS store against
 //! fake-gcs-server, and the image push against a local registry. The latter
-//! two skip (loudly) when the servers are not on PATH; `nix flake check`
+//! two skip (loudly) when the servers are not on PATH; `nix-build -A checks`
 //! provides them.
 
 use crate::graph::{self, Config, ImageSource};
@@ -24,6 +24,7 @@ fn cfg(archive: &str) -> Config {
         max_instances: 3,
         domain: None,
         checks: None,
+        content_bucket: "proj-content".into(),
     }
 }
 
@@ -149,7 +150,25 @@ async fn apis_repository_image_service_in_order_and_torn_down_in_reverse() {
     let iam_api = at(graph::id::apis().child("iam.googleapis.com"));
     assert!(iam_api < at(graph::id::run_account()));
     assert!(at(graph::id::run_account()) < at(graph::id::service()));
-    assert_eq!(created.len(), 7, "{created:?}");
+    // the content bucket, readable by the service before the service starts
+    let storage_api = at(graph::id::apis().child("storage.googleapis.com"));
+    assert!(storage_api < at(graph::id::content()));
+    let reader = at(graph::id::content().child("reader"));
+    assert!(at(graph::id::content()) < reader);
+    assert!(at(graph::id::run_account()) < reader);
+    assert!(reader < at(graph::id::service()));
+    assert_eq!(created.len(), 10, "{created:?}");
+    let reader = state
+        .current(&graph::id::content().child("reader"))
+        .unwrap();
+    assert_eq!(reader.inputs["bucket"], json!("proj-content"));
+    assert_eq!(reader.inputs["role"], json!("roles/storage.objectViewer"));
+    assert_eq!(
+        reader.inputs["member"],
+        json!("serviceAccount:horei-run@proj.iam.gserviceaccount.com")
+    );
+    let bucket = state.current(&graph::id::content()).unwrap();
+    assert_eq!(bucket.inputs["public_access_prevention"], json!("enforced"));
     let service = state.current(&graph::id::service()).unwrap();
     assert_eq!(
         service.inputs["template"][0]["containers"][0]["image"],
@@ -159,6 +178,11 @@ async fn apis_repository_image_service_in_order_and_torn_down_in_reverse() {
     assert_eq!(
         service.inputs["template"][0]["service_account"],
         json!("horei-run@proj.iam.gserviceaccount.com")
+    );
+    assert_eq!(
+        service.inputs["template"][0]["containers"][0]["env"],
+        json!([{"name": "HOREI_CONTENT", "value": "gs://proj-content"}]),
+        "the service reads the content bucket"
     );
 
     let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &quiet())
@@ -210,7 +234,7 @@ async fn custom_domain_is_verified_before_mapping() {
         node("txt").inputs["rrdatas"],
         json!(["google-site-verification=abc"])
     );
-    assert_eq!(created.len(), 7 + 6, "{created:?}");
+    assert_eq!(created.len(), 10 + 6, "{created:?}");
 
     let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &quiet())
         .await
@@ -260,6 +284,11 @@ async fn sanitized_state_diffs_clean_and_shows_image_replacement() {
         !shown.contains(&graph::id::repository().to_string()),
         "{shown}"
     );
+    let markdown = crate::github::body(&changed);
+    assert!(markdown.contains("```diff\n"), "{markdown}");
+    assert!(markdown.contains("\n-   "), "{markdown}");
+    assert!(markdown.contains("\n+   "), "{markdown}");
+    assert!(!markdown.contains("; changed:"), "{markdown}");
 }
 
 fn drv(name: &str, hash: char) -> crate::nix::Derivation {

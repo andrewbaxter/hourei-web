@@ -1,4 +1,6 @@
-//! Pages of the explorer. Data comes from `data/` (written by `horei site`),
+//! Pages of the explorer. Data comes from the content version the server
+//! shows (`content/latest.json`, then `content/<id>/`, written by hourei's
+//! `horei-site`),
 //! evaluation runs in-process through `horei-eval`, and every visual element is
 //! a presentation component from `site/style.js`.
 
@@ -30,13 +32,6 @@ fn t(key: &str) -> String {
                 "Laws"
             } else {
                 "法令"
-            }
-        }
-        "rules" => {
-            if en {
-                "Evaluable rules"
-            } else {
-                "評価できる規定"
             }
         }
         "decls" => {
@@ -108,6 +103,13 @@ fn t(key: &str) -> String {
                 "Term"
             } else {
                 "用語"
+            }
+        }
+        "applies" => {
+            if en {
+                "Applies (準用)"
+            } else {
+                "準用"
             }
         }
         "module" => {
@@ -194,11 +196,18 @@ fn t(key: &str) -> String {
                 "該当しない（偽）"
             }
         }
-        "pending" => {
+        "unknownResult" => {
             if en {
-                "Pending — inputs needed"
+                "More information needed"
             } else {
-                "未確定 — 入力が必要です"
+                "追加の情報が必要です"
+            }
+        }
+        "notApplicable" => {
+            if en {
+                "N/A under the encoded rules"
+            } else {
+                "符号化済みの規則では対象外"
             }
         }
         "needed" => {
@@ -402,6 +411,41 @@ fn t(key: &str) -> String {
                 "loading…"
             } else {
                 "読み込み中…"
+            }
+        }
+        "contentStale" => {
+            if en {
+                "The latest published content cannot be shown; this is an earlier version."
+            } else {
+                "最新の公開内容を表示できません。表示しているのは以前の版です。"
+            }
+        }
+        "contentNew" => {
+            if en {
+                "Newer content has been published."
+            } else {
+                "新しい内容が公開されました。"
+            }
+        }
+        "contentCheckFailed" => {
+            if en {
+                "Checking for newer content failed"
+            } else {
+                "新しい内容の確認に失敗しました"
+            }
+        }
+        "reload" => {
+            if en {
+                "Reload"
+            } else {
+                "再読み込み"
+            }
+        }
+        "lawsFailed" => {
+            if en {
+                "Some statutes could not be loaded, so the assistant cannot search them"
+            } else {
+                "一部の法令を読み込めなかったため、アシスタントはそれらを検索できません"
             }
         }
         "notFound" => {
@@ -697,7 +741,8 @@ struct Data {
     /// (term source, declaration), longest first.
     terms: Vec<(String, String)>,
     laws: RefCell<BTreeMap<String, Rc<Json>>>,
-    /// Where this view's index and statute files are.
+    /// Where this view's index and statute files are, within the content
+    /// version: "" for the base, "view/<id>/" for a view.
     dir: String,
     view: Option<horei_api::View>,
     /// Declarations whose text is not the base's, and ones the base lacks.
@@ -788,8 +833,8 @@ impl Root {
         }
         let d = match view.and_then(|id| self.export.views.iter().find(|v| v.id == id)) {
             Some(v) => {
-                let dir = format!("data/view/{}", js_sys::encode_uri_component(&v.id));
-                let text = js::fetch_text(&js::asset(&format!("{dir}/index.json"))).await?;
+                let dir = format!("view/{}/", js_sys::encode_uri_component(&v.id));
+                let text = js::fetch_text(&content_url(&format!("{dir}index.json"))).await?;
                 let index: Json =
                     serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
                 let export = self.export.view(&v.id).expect("view exists");
@@ -815,7 +860,7 @@ impl Root {
                     ..self.export.clone()
                 },
                 self.index.clone(),
-                "data".into(),
+                String::new(),
             ),
         };
         let d = Rc::new(d);
@@ -833,7 +878,7 @@ impl Data {
         if let Some(l) = self.laws.borrow().get(law_id) {
             return Ok(l.clone());
         }
-        let text = js::fetch_text(&js::asset(&format!("{}/law/{law_id}.json", self.dir))).await?;
+        let text = js::fetch_text(&content_url(&format!("{}law/{law_id}.json", self.dir))).await?;
         let v: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let rc = Rc::new(v);
         self.laws
@@ -1074,6 +1119,29 @@ fn provision_link(p: &horei_api::Provision) -> El {
     )
 }
 
+/// The provision a 準用 declaration applies, linked like a citation, with the
+/// 読み替え it states: 「A」→「B」.
+fn application(d: &Data, a: &horei_api::Application) -> El {
+    let title = d
+        .export
+        .instruments
+        .iter()
+        .find(|i| i.law_id == a.law_id)
+        .map(|i| i.title.clone())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| a.law_id.clone());
+    let label = format!("{title} {}", a.path);
+    let mut out = vec![if data().has_snapshot(&a.law_id) {
+        link(&label, &law_href(&a.law_id, Some(&a.path)))
+    } else {
+        link(&label, &egov_href(&a.law_id))
+    }];
+    for (from, to) in &a.readings {
+        out.push(text(&format!("　「{from}」→「{to}」")));
+    }
+    inline(out)
+}
+
 fn status_key(s: TermStatus) -> &'static str {
     match s {
         TermStatus::Defined => "defined",
@@ -1129,7 +1197,7 @@ pub async fn main() {
             body.set_inner_html("");
             body.append_child(
                 &leaf_pre(LeafPreArgs {
-                    text: format!("{e:?}"),
+                    text: js::error_text(&e),
                 })
                 .root,
             )
@@ -1137,15 +1205,134 @@ pub async fn main() {
             return;
         }
     }
+    wasm_bindgen_futures::spawn_local(watch_content());
     js::on_app(&js::window(), "hashchange", |_| {
         wasm_bindgen_futures::spawn_local(route())
     });
     route().await;
 }
 
+/// What the server says about the content (`content/latest.json`).
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentStatus {
+    id: Option<String>,
+    ir_version: Option<u32>,
+    site_version: Option<u32>,
+    error: Option<String>,
+}
+
+thread_local! {
+    /// The content version this page shows, and the server's status when it
+    /// was last asked.
+    static CONTENT: RefCell<Option<(String, ContentStatus)>> = const { RefCell::new(None) };
+}
+
+/// A file of the content version shown. Versions never change, so the
+/// browser caches them; the page keeps using its version until reloaded.
+fn content_url(rel: &str) -> String {
+    let id = CONTENT
+        .with(|c| c.borrow().as_ref().map(|(id, _)| id.clone()))
+        .expect("content loaded");
+    format!("content/{id}/{rel}")
+}
+
+async fn content_status() -> Result<ContentStatus, JsValue> {
+    let text = js::fetch_text("content/latest.json").await?;
+    serde_json::from_str(&text).map_err(|e| JsValue::from_str(&format!("content/latest.json: {e}")))
+}
+
+/// The line under the crumbs about the content: a newer version to reload
+/// into, the reason the latest one is not shown, or a failed check.
+fn content_notice() -> El {
+    let el = inline(vec![]);
+    el.set_id("content-status");
+    fill_content_notice(&el);
+    el
+}
+
+fn fill_content_notice(el: &El) {
+    el.set_inner_html("");
+    let Some((shown, status)) = CONTENT.with(|c| c.borrow().clone()) else {
+        return;
+    };
+    if status.id.as_deref().is_some_and(|id| id != shown) {
+        el.append_child(&text(&format!("{} ", t("contentNew"))))
+            .unwrap();
+        let reload = link(&t("reload"), "#");
+        js::on(&reload, "click", |ev| {
+            ev.prevent_default();
+            js::window()
+                .location()
+                .reload()
+                .expect("reloading the page");
+        });
+        el.append_child(&reload).unwrap();
+    }
+    if let Some(e) = &status.error {
+        el.append_child(&note(&format!("{} ({e})", t("contentStale"))))
+            .unwrap();
+    }
+}
+
+/// Ask the server every few minutes whether newer content is published, and
+/// say so on the page; a failed check is shown too.
+async fn watch_content() {
+    loop {
+        js::sleep_ms(5 * 60 * 1000).await;
+        let update = content_status().await;
+        let failure = match update {
+            Ok(status) => {
+                CONTENT.with(|c| {
+                    if let Some((_, s)) = c.borrow_mut().as_mut() {
+                        *s = status;
+                    }
+                });
+                None
+            }
+            Err(e) => Some(format!(
+                "{}: {}",
+                t("contentCheckFailed"),
+                js::error_text(&e)
+            )),
+        };
+        if let Some(el) = js::document().get_element_by_id("content-status") {
+            fill_content_notice(&el);
+            if let Some(f) = failure {
+                el.append_child(&note(&f)).unwrap();
+            }
+        }
+    }
+}
+
 async fn load() -> Result<Root, JsValue> {
-    let index_text = js::fetch_text(&js::asset("data/index.json")).await?;
-    let corpus_text = js::fetch_text(&js::asset("data/corpus.json")).await?;
+    let status = content_status().await?;
+    let Some(id) = status.id.clone() else {
+        return Err(JsValue::from_str(&format!(
+            "No corpus content is available: {}",
+            status
+                .error
+                .as_deref()
+                .unwrap_or("the server gave no reason")
+        )));
+    };
+    // The server shows only versions it reads; a page older than the server
+    // (cached across a deploy) may not.
+    if let Some(v) = status.ir_version.filter(|v| *v > horei_api::IR_VERSION) {
+        return Err(JsValue::from_str(&format!(
+            "The content is in export format {v}, but this page reads up to {}; reload to get the newer page.",
+            horei_api::IR_VERSION
+        )));
+    }
+    if let Some(v) = status.site_version.filter(|v| *v > horei_api::SITE_VERSION) {
+        return Err(JsValue::from_str(&format!(
+            "The content is in data format {v}, but this page reads up to {}; reload to get the newer page.",
+            horei_api::SITE_VERSION
+        )));
+    }
+    CONTENT.with(|c| *c.borrow_mut() = Some((id, status)));
+    let index_text = js::fetch_text(&content_url("index.json")).await?;
+    let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
     let index: Json =
         serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -1355,7 +1542,7 @@ async fn route() {
         })
         .collect();
     let mut crumbs = vec![link(&t("laws"), &page_href(""))];
-    let status = text("");
+    let status = content_notice();
     let body = match parts.first().map(String::as_str) {
         None | Some("") => view_index(&d),
         Some("law") if parts.len() >= 2 => {
@@ -1393,12 +1580,25 @@ async fn route() {
         Some("ai") => {
             crumbs.push(link(&t("ai"), &page_href("ai")));
             // The assistant's tools search statute text, so have every law in memory.
+            let mut failed = Vec::new();
             for i in d.instruments() {
                 if let Some(id) = i.get("law_id").and_then(|x| x.as_str()) {
-                    let _ = d.law(id).await;
+                    if let Err(e) = d.law(id).await {
+                        failed.push(format!("{id}: {}", js::error_text(&e)));
+                    }
                 }
             }
-            view_ai(&d)
+            if failed.is_empty() {
+                view_ai(&d)
+            } else {
+                stack(vec![
+                    leaf_pre(LeafPreArgs {
+                        text: format!("{}:\n{}", t("lawsFailed"), failed.join("\n")),
+                    })
+                    .root,
+                    view_ai(&d),
+                ])
+            }
         }
         _ => note(&t("notFound")),
     };
@@ -1534,23 +1734,6 @@ fn view_index(d: &Data) -> El {
         rows,
     })
     .root;
-    let rules: Vec<&horei_api::DeclExport> = d
-        .export
-        .decls
-        .iter()
-        .filter(|x| matches!(x.ir, Some(Decl::Function { .. })))
-        .collect();
-    let list = cont_link_list(ContLinkListArgs {
-        hrefs: rules.iter().map(|x| decl_href(&x.name)).collect(),
-        texts: rules.iter().map(|x| short(&x.name).to_string()).collect(),
-        notes: rules
-            .iter()
-            .map(|x| term_text(x).unwrap_or_default())
-            .collect(),
-        pill_texts: rules.iter().map(|_| t("form")).collect(),
-        pill_hrefs: rules.iter().map(|x| form_href(&x.name)).collect(),
-    })
-    .root;
     let totals = format!(
         "{} {}, {} {}",
         d.index.get("decls").and_then(|x| x.as_u64()).unwrap_or(0),
@@ -1576,14 +1759,11 @@ fn view_index(d: &Data) -> El {
     if let Some(changes) = view_changes(d) {
         top.push(section(&t("changesHere"), changes));
     }
-    top.extend([
-        section(&t("rules"), list),
-        par(vec![
-            link(&t("ai"), &page_href("ai")),
-            text(" · "),
-            link(&t("mcp"), &page_href("mcp")),
-        ]),
-    ]);
+    top.push(par(vec![
+        link(&t("ai"), &page_href("ai")),
+        text(" · "),
+        link(&t("mcp"), &page_href("mcp")),
+    ]));
     stack(top)
 }
 
@@ -1661,7 +1841,9 @@ fn children(n: &Json) -> Vec<&Json> {
 fn view_toc(law_id: &str, law: &Json) -> El {
     fn build(law_id: &str, n: &Json) -> El {
         let label = node_label(n);
-        if n.get("tag").and_then(|x| x.as_str()) == Some("Article") {
+        // Articles and appendices (別表, 様式, …) are the entries.
+        let tag = n.get("tag").and_then(|x| x.as_str()).unwrap_or("");
+        if tag == "Article" || tag.starts_with("Appdx") {
             let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("none");
             let path = n.get("path").and_then(|p| p.as_str());
             let lab = inline(vec![
@@ -1882,6 +2064,10 @@ fn view_decl(d: &Data, name: &str) -> El {
         labels.push(t("provision"));
         values.push(provision_link(p));
     }
+    if let Some(a) = &decl.applies {
+        labels.push(t("applies"));
+        values.push(application(d, a));
+    }
     if let Some(term) = &decl.term {
         labels.push(t("term"));
         values.push(term_card(name, term, None, true));
@@ -2025,6 +2211,37 @@ fn path_within(inner: &str, outer: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::Unknown => "unknown".into(),
+        Value::Bool(v) => v.to_string(),
+        Value::Nat(v) => v.to_string(),
+        Value::Int(v) => v.to_string(),
+        Value::Rat(v) => v.to_string(),
+        Value::Date(v) => format!("{:04}-{:02}-{:02}", v.year, v.month, v.day),
+        Value::None => "none".into(),
+        Value::Some(v) => value_text(v),
+        Value::List(values) => format!(
+            "[{}]",
+            values.iter().map(value_text).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Ctor { name, args, .. } if args.is_empty() => name.clone(),
+        Value::Ctor { name, args, .. } => format!(
+            "{}({})",
+            name,
+            args.iter().map(value_text).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Record { fields, .. } => format!(
+            "{{{}}}",
+            fields
+                .iter()
+                .map(|(name, value)| format!("{name}: {}", value_text(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 fn view_form(d: &Rc<Data>, name: &str) -> El {
     let Some(decl) = d.decl(name) else {
         return note(&format!("{}: {name}", t("notFound")));
@@ -2090,10 +2307,12 @@ fn view_form(d: &Rc<Data>, name: &str) -> El {
                     let (state_s, title) = match &ev.value {
                         Value::Bool(true) => ("true", t("true")),
                         Value::Bool(false) => ("false", t("false")),
-                        _ => ("pending", t("pending")),
+                        Value::Unknown => ("unknown", t("unknownResult")),
+                        Value::None => ("na", t("notApplicable")),
+                        value => ("value", value_text(value)),
                     };
                     let mut lines = Vec::new();
-                    if state_s == "pending" && !next.is_empty() {
+                    if state_s == "unknown" && !next.is_empty() {
                         let mut parts = vec![text(&format!("{}: ", t("next")))];
                         for (i, p) in next.iter().enumerate() {
                             if i > 0 {
@@ -2217,17 +2436,29 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
                 _ => None,
             })
         }),
-        FieldKind::Nat => {
+        FieldKind::Nat | FieldKind::Int | FieldKind::Rat => {
+            let numeric_kind = f.kind.clone();
+            let placeholder = match f.kind {
+                FieldKind::Rat => "integer, decimal, or numerator/denominator",
+                _ => "integer",
+            };
             let i = input_text(InputTextArgs {
-                kind: "number".into(),
-                placeholder: None,
+                kind: "text".into(),
+                placeholder: Some(placeholder.into()),
                 value: None,
                 size: 0.0,
             })
             .root;
             let i2 = i.clone();
             js::on(&i, "input", move |_| {
-                set(js::input_value(&i2).parse::<u64>().ok().map(Value::Nat))
+                let value = js::input_value(&i2);
+                let value = value.trim();
+                set(match numeric_kind {
+                    FieldKind::Nat => value.parse().ok().map(Value::Nat),
+                    FieldKind::Int => value.parse().ok().map(Value::Int),
+                    FieldKind::Rat => value.parse().ok().map(Value::Rat),
+                    _ => unreachable!(),
+                })
             });
             i
         }
@@ -2255,8 +2486,9 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
             });
             i
         }
-        FieldKind::Enum { ty, ctors } => {
+        FieldKind::Enum { ty, args, ctors } => {
             let ty = ty.clone();
+            let args = args.clone();
             let opts: Vec<(&str, String)> = ctors
                 .iter()
                 .map(|c| {
@@ -2269,16 +2501,89 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
                     )
                 })
                 .collect();
-            select(&opts, true, move |v| {
-                set(if v.is_empty() {
-                    None
-                } else {
-                    Some(Value::Ctor {
-                        ty: ty.clone(),
-                        name: v,
+            let selected = Rc::new(RefCell::new(String::new()));
+            let values: Rc<RefCell<Vec<Option<Value>>>> = Rc::new(RefCell::new(Vec::new()));
+            let sub = stack(vec![]);
+            let emit: Rc<dyn Fn()> = {
+                let (set, ty, selected, values) =
+                    (set.clone(), ty.clone(), selected.clone(), values.clone());
+                Rc::new(move || {
+                    let name = selected.borrow().clone();
+                    set(if name.is_empty() {
+                        None
+                    } else {
+                        Some(Value::Ctor {
+                            ty: ty.clone(),
+                            name,
+                            args: values
+                                .borrow()
+                                .iter()
+                                .map(|value| value.clone().unwrap_or(Value::Unknown))
+                                .collect(),
+                        })
                     })
                 })
+            };
+            let sel = {
+                let (d, asked, ctors, selected, values, sub, emit, path, args) = (
+                    d.clone(),
+                    asked.clone(),
+                    ctors.clone(),
+                    selected.clone(),
+                    values.clone(),
+                    sub.clone(),
+                    emit.clone(),
+                    path.to_string(),
+                    args.clone(),
+                );
+                select(&opts, true, move |name| {
+                    *selected.borrow_mut() = name.clone();
+                    let field_count = ctors
+                        .iter()
+                        .find(|ctor| ctor.name == name)
+                        .map(|ctor| ctor.fields.len())
+                        .unwrap_or(0);
+                    *values.borrow_mut() = vec![None; field_count];
+                    sub.set_inner_html("");
+                    if !name.is_empty() {
+                        match Interpreter::new(&d.export).constructor_form(&ty, &args, &name) {
+                            Ok(fields) => {
+                                for (i, field) in fields.into_iter().enumerate() {
+                                    let (values, emit) = (values.clone(), emit.clone());
+                                    let set_field: Setter = Rc::new(move |value| {
+                                        if let Some(slot) = values.borrow_mut().get_mut(i) {
+                                            *slot = value;
+                                        }
+                                        emit();
+                                    });
+                                    sub.append_child(&render_field(
+                                        &d,
+                                        &asked,
+                                        &field,
+                                        &format!("{path}[{i}]"),
+                                        set_field,
+                                    ))
+                                    .unwrap();
+                                }
+                            }
+                            Err(error) => {
+                                sub.append_child(
+                                    &leaf_pre(LeafPreArgs {
+                                        text: error.to_string(),
+                                    })
+                                    .root,
+                                )
+                                .unwrap();
+                            }
+                        }
+                    }
+                    emit();
+                })
+            };
+            cont_control_group(ContControlGroupArgs {
+                children: vec![sel, sub],
             })
+            .root
         }
         FieldKind::Option { inner } => {
             let inner_val: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
@@ -2754,7 +3059,7 @@ fn view_ai(d: &Rc<Data>) -> El {
         .collect();
     let system = format!(
         "You are the assistant of a Japanese-law explorer whose statutes are encoded in Lean 4, one definition per provision. Laws loaded: {}. {}\n\
-Answer from the tools, not from memory: search or get_provision for statute text, get_declaration for the Lean, get_form then evaluate to decide a rule on given facts. An input's \"terms\" in get_form are the terms that input alone decides; status external, delegated or open means nothing encoded decides the term, so ask the user and say which it is. Every legal statement must cite law_id and path and give the link as \"#/law/<law_id>/<path>\"; declarations link as \"#/decl/<name>\". When evaluate returns no value, ask the user for the inputs under \"next\" (those under \"needed\" but not \"next\" depend on answers still missing), then evaluate again. Say when something is not encoded yet rather than guessing. Reply in the user's language; keep Japanese statutory terms in Japanese with a gloss.",
+Answer from the tools, not from memory: search or get_provision for statute text, get_declaration for the Lean, get_form then evaluate to decide a rule on given facts. An input's \"terms\" in get_form are the terms that input alone decides; status external, delegated or open means nothing encoded decides the term, so ask the user and say which it is. Every legal statement must cite law_id and path and give the link as \"#/law/<law_id>/<path>\"; declarations link as \"#/decl/<name>\". When evaluate returns unknown, ask the user for the inputs under \"next\" (those under \"needed\" but not \"next\" depend on answers still missing), then evaluate again. Unknown is not false, zero or none. A top-level none is a known N/A result when the definition gives it that meaning; qualify it as being under the selected encoded rules, especially when relevant law is not encoded yet. Say when something is not encoded yet rather than guessing. Reply in the user's language; keep Japanese statutory terms in Japanese with a gloss.",
         laws_titles.join("; "),
         match &d.view {
             None => String::new(),
@@ -2839,5 +3144,66 @@ const TOOL_DEFS: &str = r#"[
  {"name":"get_provision","description":"One element of a law by citation path (e.g. law_id 356AC0000000059, path 52_61_5/1/1/3): its text, children, and the declarations that encode it.","input_schema":{"type":"object","required":["law_id","path"],"properties":{"law_id":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer","default":2}}}},
  {"name":"get_declaration","description":"A Lean declaration by full name: citation, term, docstring, Lean source, IR, dependencies and the declarations using it.","input_schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}},
  {"name":"get_form","description":"The inputs a rule needs, as a tree of typed fields with docstrings. A field's `fact` (owning structure and field) identifies the question across rules; its `terms` are the terms that input alone decides, with status and citation.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"}}}},
- {"name":"evaluate","description":"Evaluate a rule. Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":5}, {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, {\"ctor\":{\"ty\":T,\"name\":N}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Omit a parameter or field, or pass \"unknown\", for inputs you do not know; the result then has no value and lists the inputs that still matter under \"needed\", and under \"next\" the ones to ask now (the rest wait on those answers).","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"},"inputs":{"type":"object","additionalProperties":true}}}}
+ {"name":"evaluate","description":"Evaluate a rule. Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":\"5\"}, {\"int\":\"-2\"}, {\"rat\":\"1/20\"} or {\"rat\":\"0.05\"}, {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, {\"ctor\":{\"ty\":T,\"name\":N,\"args\":[V,...]}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Numeric strings are arbitrary precision and exact; outputs always use them. Legacy small JSON numbers are accepted as numeric inputs. Omit a parameter or field, or pass \"unknown\", for inputs you do not know; the result is then unknown and lists the inputs that still matter under \"needed\", and under \"next\" the ones to ask now (the rest wait on those answers). Unknown means more information is needed: never treat it as false, zero or none. A top-level none is a known absence of a result (N/A) when the function's legal definition specifies that meaning. Qualify N/A as being under the selected encoded rules, especially when relevant law is not encoded yet.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"},"inputs":{"type":"object","additionalProperties":true}}}}
 ]"#;
+
+#[cfg(test)]
+mod result_tests {
+    use super::value_text;
+    use horei_api::{Date, Value};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn formats_every_concrete_result_type() {
+        assert_eq!(value_text(&Value::Nat(0u64.into())), "0");
+        assert_eq!(value_text(&Value::Int((-2).into())), "-2");
+        assert_eq!(value_text(&Value::Rat("1/20".parse().unwrap())), "1/20");
+        assert_eq!(
+            value_text(&Value::Some(Box::new(Value::Nat(42u64.into())))),
+            "42"
+        );
+        assert_eq!(
+            value_text(&Value::Date(Date {
+                year: 2026,
+                month: 12,
+                day: 5,
+            })),
+            "2026-12-05"
+        );
+        assert_eq!(
+            value_text(&Value::List(vec![
+                Value::Bool(true),
+                Value::None,
+                Value::Ctor {
+                    ty: "«種別»".into(),
+                    name: "«内国法人»".into(),
+                    args: vec![],
+                },
+            ])),
+            "[true, none, «内国法人»]"
+        );
+        assert_eq!(
+            value_text(&Value::Ctor {
+                ty: "«支払い»".into(),
+                name: "分割".into(),
+                args: vec![Value::Nat(1200u64.into()), Value::Nat(3u64.into())],
+            }),
+            "分割(1200, 3)"
+        );
+        assert_eq!(
+            value_text(&Value::Record {
+                ty: "«結果»".into(),
+                fields: BTreeMap::from([
+                    ("amount".into(), Value::Nat(0u64.into())),
+                    ("due".into(), Value::Bool(false)),
+                ]),
+            }),
+            "{amount: 0, due: false}"
+        );
+    }
+
+    #[test]
+    fn unknown_is_not_a_concrete_value() {
+        assert_eq!(value_text(&Value::Unknown), "unknown");
+    }
+}

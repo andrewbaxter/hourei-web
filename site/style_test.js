@@ -21,9 +21,6 @@ document.addEventListener("DOMContentLoaded", () => {
           [link("銀行法施行規則", "#"), txt("府省令"), code("357M50000040010_20260930_508M60000002086"), bar([0, 0, 0, 4230]), txt("0")],
         ] }).root,
         p.leafNote({ text: "41 定義, 26 検証ケース" }).root,
-        p.contSection({ title: "評価できる規定", body: p.contLinkList({
-          hrefs: ["#", "#", "#"], texts: ["«登録拒否事由»", "«電子決済等代行業»", "«変更の届出義務を満たす»"],
-          notes: ["登録の拒否", "電子決済等代行業", ""], pillTexts: ["判定フォーム", "判定フォーム", "判定フォーム"], pillHrefs: ["#", "#", "#"] }).root }).root,
         p.contPar({ children: [link("AI アシスタント (自分のキーで)", "#ai"), txt(" · "), link("AI 連携 (MCP)", "#mcp")] }).root,
       ]);
     },
@@ -80,9 +77,11 @@ document.addEventListener("DOMContentLoaded", () => {
       ] }).root }).root);
       return stack([
         p.pageTitle({ title: "«銀行法».«登録拒否事由»", subtitle: link("銀行法 52_61_5/1", "#article") }).root,
-        p.leafResultBox({ state: "pending", title: "結果: 未確定 — 入力が必要です", lines: [p.contInline({ children: [txt("次の質問: "), code("基準日"), txt(", "), code("x.人.種別")] }).root, txt("+9 件の入力が結論に関わる可能性があります"), p.contInline({ children: [txt("参照した規定: "), link("«登録拒否事由»", "#")] }).root] }).root,
+        p.leafResultBox({ state: "unknown", title: "結果: 追加の情報が必要です", lines: [p.contInline({ children: [txt("次の質問: "), code("基準日"), txt(", "), code("x.人.種別")] }).root, txt("+9 件の入力が結論に関わる可能性があります"), p.contInline({ children: [txt("参照した規定: "), link("«登録拒否事由»", "#")] }).root] }).root,
         p.leafResultBox({ state: "true", title: "結果: 該当する（真）", lines: [p.contInline({ children: [txt("参照した規定: "), link("«登録拒否事由»", "#"), txt(", "), link("«第二号該当»", "#")] }).root] }).root,
         p.leafResultBox({ state: "false", title: "結果: 該当しない（偽）", lines: [] }).root,
+        p.leafResultBox({ state: "value", title: "結果: 0", lines: [] }).root,
+        p.leafResultBox({ state: "na", title: "結果: 符号化済みの規則では対象外", lines: [] }).root,
         field("基準日", undefined, p.inputText({ kind: "date", size: 0 }).root, "基準日", true),
         p.leafNote({ text: "結論を左右しうる質問だけを表示します。前の回答に依存する質問は、その回答の後に現れます。" }).root,
         p.contFieldset({ legend: "x", tag: "«銀行法».«登録申請者»", path: "x", doc: "登録申請者に関する事実（第五十二条の六十一の五第一項の判断に必要なもの）。", children: [

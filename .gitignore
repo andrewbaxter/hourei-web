@@ -14,5 +14,3 @@ errored-state-*.json
 # Written by google-github-actions/auth into the workspace.
 gha-creds-*.json
 
-# The hourei input (or a local checkout), linked by the dev shell.
-/laws

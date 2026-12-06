@@ -1,5 +1,7 @@
 //! The deployment graph: one Cloud Run service running `horei-server` with the
-//! static explorer and the MCP endpoint, public, in one region.
+//! static explorer and the MCP endpoint, public, in one region, and the
+//! private bucket the corpus content is published to (by hourei's CI) and
+//! read from (by the service, which follows its `latest.json`).
 //!
 //! The service is public through `invoker_iam_disabled` rather than an
 //! `allUsers` IAM binding: it is one resource fewer, and organizations with
@@ -30,9 +32,13 @@ pub struct Config {
     pub max_instances: u32,
     /// Serve the service on a custom domain too.
     pub domain: Option<Domain>,
-    /// Built (the flake's checks) before the image is pushed, so nothing
+    /// Built (the checks of default.nix) before the image is pushed, so nothing
     /// is deployed from a tree whose tests fail.
     pub checks: Option<Derivation>,
+    /// The bucket hourei's CI publishes the corpus content to. The service
+    /// reads it (and only it); publishing needs write access, which the CI
+    /// account has as a project owner.
+    pub content_bucket: String,
 }
 
 /// A custom domain served by a Cloud Run domain mapping. The domain is the
@@ -66,7 +72,7 @@ pub const FRONTEND_AAAA: &[&str] = &[
 #[derive(Clone, Debug)]
 pub enum ImageSource {
     /// A docker archive to build and push into the project's Artifact
-    /// Registry (from evaluating the flake's `image`).
+    /// Registry (from instantiating `image` in default.nix).
     Build(Derivation),
     /// A docker archive that already exists, to push.
     Archive(String),
@@ -98,6 +104,9 @@ pub mod id {
     }
     pub fn checks() -> NodeId {
         NodeId::new("e8d1c3a5-6f2b-4b9e-8a47-0c5d3e9f1a26")
+    }
+    pub fn content() -> NodeId {
+        NodeId::new("3b7e5d19-8c2a-4f60-9e14-6a0d2c8b5f73")
     }
 }
 
@@ -143,6 +152,7 @@ pub fn graph(cfg: &Config) -> Graph {
     };
     let run_api = api("run.googleapis.com");
     let iam_api = api("iam.googleapis.com");
+    let storage_api = api("storage.googleapis.com");
 
     let image: Field<String> = match &cfg.image {
         ImageSource::Reference(r) => r.as_str().into(),
@@ -243,6 +253,38 @@ pub fn graph(cfg: &Config) -> Graph {
     .after(EventRef::Node(iam_api.base().node.clone()))
     .add(&mut graph);
 
+    // The corpus content: private (the organization forbids public buckets,
+    // and the service is the only reader), uniform access. Its versions are
+    // generated from hourei and republished on every change, so destroying
+    // the deployment may delete them.
+    let content = BuildGoogleStorageBucket {
+        id: id::content(),
+        descriptor: "corpus content bucket".into(),
+        provider: provider.clone(),
+        location: cfg.region.as_str().into(),
+        name: cfg.content_bucket.as_str().into(),
+    }
+    .build()
+    .set_project(cfg.project.as_str())
+    .set_uniform_bucket_level_access(true)
+    .set_public_access_prevention("enforced")
+    .set_force_destroy(true)
+    .after(EventRef::Node(storage_api.base().node.clone()))
+    .add(&mut graph);
+    let content_reader = BuildGoogleStorageBucketIamMember {
+        id: id::content().child("reader"),
+        descriptor: "service reads the content".into(),
+        provider: provider.clone(),
+        bucket: content.name(),
+        role: "roles/storage.objectViewer".into(),
+        member: format!("serviceAccount:{}", run_account_email(cfg))
+            .as_str()
+            .into(),
+    }
+    .build()
+    .after(EventRef::Node(run_account.base().node.clone()))
+    .add(&mut graph);
+
     let service = BuildGoogleCloudRunV2Service {
         id: id::service(),
         descriptor: "Cloud Run service".into(),
@@ -261,6 +303,13 @@ pub fn graph(cfg: &Config) -> Graph {
             .set_containers(Field::list([
                 BuildGoogleCloudRunV2ServiceInputsTemplateContainers { image }
                     .build()
+                    .set_env(Field::list([
+                        BuildGoogleCloudRunV2ServiceInputsTemplateContainersEnv {
+                            name: "HOREI_CONTENT".into(),
+                        }
+                        .build()
+                        .set_value(format!("gs://{}", cfg.content_bucket).as_str()),
+                    ]))
                     .set_ports(Field::list([
                         BuildGoogleCloudRunV2ServiceInputsTemplateContainersPorts {}
                             .build()
@@ -275,6 +324,8 @@ pub fn graph(cfg: &Config) -> Graph {
     .set_deletion_protection(false)
     .after(EventRef::Node(run_api.base().node.clone()))
     .after(EventRef::Node(run_account.base().node.clone()))
+    // The server reads the bucket at startup and fails without access.
+    .after(EventRef::Node(content_reader.base().node.clone()))
     .add(&mut graph);
 
     if let Some(d) = &cfg.domain {

@@ -136,15 +136,27 @@ pub fn text_node(s: &str) -> El {
     .root
 }
 
-/// URL of a site asset. The nix build moves assets under a content-hashed
-/// prefix (`_/<hash>/`, cached forever) and sets `window.HOREI_ASSETS` to it in
-/// `index.html`; unset or empty when the site is served as checked in.
-pub fn asset(path: &str) -> String {
-    let base = js_sys::Reflect::get(&window(), &JsValue::from_str("HOREI_ASSETS"))
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_default();
-    format!("{base}{path}")
+/// Wait `ms` milliseconds.
+pub async fn sleep_ms(ms: i32) {
+    let p = js_sys::Promise::new(&mut |resolve, _| {
+        window()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+            .expect("setTimeout");
+    });
+    wasm_bindgen_futures::JsFuture::from(p)
+        .await
+        .expect("a timer promise only resolves");
+}
+
+/// An error from JS (or our own string errors) as readable text.
+pub fn error_text(e: &JsValue) -> String {
+    if let Some(s) = e.as_string() {
+        return s;
+    }
+    if let Some(err) = e.dyn_ref::<js_sys::Error>() {
+        return String::from(err.message());
+    }
+    format!("{e:?}")
 }
 
 pub async fn fetch_text(url: &str) -> Result<String, JsValue> {

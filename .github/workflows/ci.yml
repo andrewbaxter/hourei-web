@@ -9,25 +9,29 @@ permissions:
   contents: read
 
 # CI only runs horei-deploy, an adastra graph that does everything: it
-# evaluates the flake, builds the checks and the image when they changed
+# instantiates default.nix, builds the checks and the image when they changed
 # (checks first, so failing tests stop the deploy), pushes the image, and
 # creates or updates the Cloud Run service and the domain. Pull requests get
 # its diff against the sanitized production state, which builds nothing.
 #
 # Caching: Magic Nix Cache serves the GitHub Actions cache as a nix
-# substituter. Every store path a run builds (Lean, cargo dependencies, the
+# substituter. Every store path a run builds (cargo dependencies, the
 # pinned Terraform provider, the checks, the image) is uploaded, and a later
 # run fetches only the paths it needs, so a pull request's diff pulls just
 # horei-deploy. Paths from cache.nixos.org are not stored. If the cache is
 # unavailable or rate-limited, nix builds instead; runs get slower, not wrong.
+#
+# hourei is the laws/ submodule, so checkouts fetch it.
 env:
-  NIX_CONFIG: experimental-features = nix-command flakes
   # Production. None of these are secrets: CI authenticates through GitHub's
   # OIDC token (workload identity federation), so no keys are stored anywhere.
   HOREI_GCP_PROJECT: hourei-513313
   HOREI_GCP_REGION: asia-northeast1
   HOREI_STATE_BUCKET: global-513313-adastra-states
   HOREI_STATE_KEY: hourei/state
+  # The corpus content: hourei's CI publishes to it, the service reads it.
+  # Must match HOREI_CONTENT in hourei's workflow.
+  HOREI_CONTENT_BUCKET: hourei-513313-content
   GCP_WIF_PROVIDER: projects/458669694072/locations/global/workloadIdentityPools/github/providers/github
   GCP_SERVICE_ACCOUNT: hourei-ci@hourei-513313.iam.gserviceaccount.com
   # Served at this domain too: the zone (in another project) is delegated
@@ -46,9 +50,9 @@ jobs:
       id-token: write
       pull-requests: write
     steps:
-      # `path:.` below: the repository is SHA-256, which nix's git fetcher
-      # (libgit2) cannot open.
       - uses: actions/checkout@v7
+        with:
+          submodules: true
       - uses: cachix/install-nix-action@v31
       - uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
@@ -69,7 +73,8 @@ jobs:
           token_format: access_token
           # Site Verification (proving the domain for Cloud Run) has its own scope.
           access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification,https://www.googleapis.com/auth/userinfo.email
-      - run: nix run path:.#horei-deploy -- diff --against-sanitized --comment
+      - run: nix-build -A horei-deploy -o horei-deploy
+      - run: horei-deploy/bin/horei-deploy diff --against-sanitized --comment
         env:
           GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -84,6 +89,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
       - uses: cachix/install-nix-action@v31
       - uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
@@ -98,6 +105,7 @@ jobs:
           service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
           token_format: access_token
           access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification,https://www.googleapis.com/auth/userinfo.email
-      - run: nix run -L path:.#horei-deploy -- apply
+      - run: nix-build -A horei-deploy -o horei-deploy
+      - run: horei-deploy/bin/horei-deploy apply
         env:
           GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}

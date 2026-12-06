@@ -15,5 +15,4 @@ horei-eval = { path = "../../laws/crates/eval" }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
-roxmltree = "0.21.2"
 serde = { workspace = true, features = ["derive"] }

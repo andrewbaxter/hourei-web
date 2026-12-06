@@ -5,8 +5,6 @@ use horei_eval::{check_vectors, Interpreter};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-mod site;
-
 #[derive(Parser)]
 #[command(
     name = "horei",
@@ -32,13 +30,6 @@ enum Cmd {
     List,
     /// Print the input schema (form) of a rule as JSON.
     Form { rule: String },
-    /// Generate the static explorer's data directory from snapshots and the corpus.
-    Site {
-        #[arg(long, default_value = "laws/snapshots")]
-        snapshots: PathBuf,
-        #[arg(long, default_value = "site/data")]
-        out: PathBuf,
-    },
     /// Evaluate a rule. Inputs are a JSON object keyed by parameter name whose
     /// values use the `Value` wire format; omitted parameters are unknown.
     Eval {
@@ -50,11 +41,6 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if let Cmd::Site { snapshots, out } = &cli.cmd {
-        site::generate(snapshots, &cli.corpus, out)?;
-        println!("wrote {}", out.display());
-        return Ok(());
-    }
     let text = std::fs::read_to_string(&cli.corpus)
         .with_context(|| format!("reading {}", cli.corpus.display()))?;
     let export = Export::from_json(&text).context("corpus.json does not match horei-api")?;
@@ -93,7 +79,6 @@ fn main() -> Result<()> {
             let form = interp.form(&rule)?;
             println!("{}", serde_json::to_string_pretty(&form)?);
         }
-        Cmd::Site { .. } => unreachable!(),
         Cmd::Eval { rule, inputs } => {
             let interp = Interpreter::new(&export);
             let inputs: BTreeMap<String, Value> = match inputs {

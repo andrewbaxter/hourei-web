@@ -1,8 +1,11 @@
 //! HTTP transport on htwrap: `POST /mcp` is MCP's streamable HTTP in its
-//! stateless form (one JSON response per request, no session, no SSE), and the
-//! rest of the path space serves the static explorer when `--static` is set.
+//! stateless form (one JSON response per request, no session, no SSE);
+//! `/content/latest.json` says which content version is shown (and why not the
+//! latest, if it is not), `/content/<id>/<file>` serves a version's files
+//! (immutable); the rest of the path space serves the static explorer when
+//! `--static` is set.
 
-use crate::mcp::Service;
+use crate::content::Content;
 use anyhow::{Context, Result};
 use http::{header, Response, StatusCode};
 use http_body_util::BodyExt;
@@ -15,7 +18,7 @@ use std::time::SystemTime;
 
 const MAX_BODY: usize = 4 << 20;
 
-struct Mcp(Arc<Service>);
+struct Mcp(Arc<Content>);
 
 fn status(code: StatusCode) -> Response<Body> {
     Response::builder().status(code).body(body_empty()).unwrap()
@@ -50,11 +53,27 @@ impl Handler<Body> for Mcp {
                     .unwrap();
             }
         };
+        let Some(version) = self.0.current() else {
+            // Nothing loaded: say why, as a JSON-RPC error.
+            let why = self
+                .0
+                .status()
+                .error
+                .unwrap_or_else(|| "no content is loaded".into());
+            let r = serde_json::json!({"jsonrpc":"2.0","id":msg.get("id").cloned(),"error":{"code":-32603,"message":format!("no corpus content is available: {why}")}});
+            return Response::builder()
+                .status(StatusCode::SERVICE_UNAVAILABLE)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(body_json(r))
+                .unwrap();
+        };
+        let service = &version.service;
         let replies: Vec<serde_json::Value> = match &msg {
             serde_json::Value::Array(batch) => {
-                batch.iter().filter_map(|m| self.0.handle(m)).collect()
+                batch.iter().filter_map(|m| service.handle(m)).collect()
             }
-            m => self.0.handle(m).into_iter().collect(),
+            m => service.handle(m).into_iter().collect(),
         };
         if replies.is_empty() {
             return status(StatusCode::ACCEPTED);
@@ -74,7 +93,7 @@ impl Handler<Body> for Mcp {
 }
 
 /// Static files. Everything under `_/` sits in a content-hashed directory
-/// (see the site derivation in `flake.nix`), so it is cached forever; every
+/// (see the site derivation in `default.nix`), so it is cached forever; every
 /// other path, `index.html` above all, is revalidated by ETag. Compressed
 /// copies (`x.br`, `x.gz`) next to a file are served when the client accepts
 /// them, so nothing is compressed at request time.
@@ -236,8 +255,127 @@ impl Static {
     }
 }
 
+/// The content store's versions: `latest.json` (the status, revalidated) and
+/// `<id>/<file>` (immutable: a version never changes).
+pub struct ContentFiles(pub Arc<Content>);
+
+#[async_trait::async_trait]
+impl Handler<Body> for ContentFiles {
+    async fn handle(&self, args: HandlerArgs<'_>) -> Response<Body> {
+        self.respond(&args.head.method, args.subpath, &args.head.headers)
+            .await
+    }
+}
+
+impl ContentFiles {
+    pub async fn respond(
+        &self,
+        method: &http::Method,
+        subpath: &str,
+        headers: &http::HeaderMap,
+    ) -> Response<Body> {
+        if method != http::Method::GET && method != http::Method::HEAD {
+            return status(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        // htwrap leaves the path percent-encoded; view ids are Japanese.
+        let sub = match percent_encoding::percent_decode_str(subpath).decode_utf8() {
+            Ok(s) => s.trim_start_matches('/').to_string(),
+            Err(_) => return status(StatusCode::NOT_FOUND),
+        };
+        if sub == "latest.json" {
+            let body = serde_json::to_vec(&self.0.status()).expect("status serializes");
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CACHE_CONTROL, REVALIDATE)
+                .body(if method == http::Method::HEAD {
+                    body_empty()
+                } else {
+                    body_full(body)
+                })
+                .unwrap();
+        }
+        let Some((id, file)) = sub.split_once('/') else {
+            return status(StatusCode::NOT_FOUND);
+        };
+        if id.is_empty()
+            || Path::new(file)
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return status(StatusCode::NOT_FOUND);
+        }
+        if let Some(v) = self.0.version(id) {
+            let Some(f) = v.files.get(file) else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            let gzip = f.gzip.as_ref().filter(|_| {
+                accepted_encodings(headers)
+                    .iter()
+                    .any(|(_, enc)| *enc == "gzip")
+            });
+            let etag = if gzip.is_some() {
+                format!("{}-gz\"", f.etag.trim_end_matches('"'))
+            } else {
+                f.etag.clone()
+            };
+            let mut r = Response::builder()
+                .header(header::CACHE_CONTROL, IMMUTABLE)
+                .header(header::ETAG, &etag)
+                .header(header::VARY, "Accept-Encoding")
+                .header(header::CONTENT_TYPE, content_type(Path::new(file)));
+            if etag_matches(headers, &etag) {
+                return r
+                    .status(StatusCode::NOT_MODIFIED)
+                    .body(body_empty())
+                    .unwrap();
+            }
+            let bytes = match gzip {
+                Some(g) => {
+                    r = r.header(header::CONTENT_ENCODING, "gzip");
+                    g
+                }
+                None => &f.bytes,
+            };
+            r = r
+                .status(StatusCode::OK)
+                .header(header::CONTENT_LENGTH, bytes.len());
+            return r
+                .body(if method == http::Method::HEAD {
+                    body_empty()
+                } else {
+                    body_full(bytes.clone())
+                })
+                .unwrap();
+        }
+        // A version no longer in memory (a page opened long before a switch).
+        match self.0.fetch_file(id, file).await {
+            Ok(Some(bytes)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CACHE_CONTROL, IMMUTABLE)
+                .header(header::CONTENT_TYPE, content_type(Path::new(file)))
+                .body(if method == http::Method::HEAD {
+                    body_empty()
+                } else {
+                    body_full(bytes)
+                })
+                .unwrap(),
+            Ok(None) => status(StatusCode::NOT_FOUND),
+            Err(e) => {
+                let why = format!("reading content {id}/{file}: {e:#}");
+                eprintln!("content: {why}");
+                Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .body(body_full(why.into_bytes()))
+                    .unwrap()
+            }
+        }
+    }
+}
+
 /// Strong ETag of the bytes served (so each encoding has its own).
-fn etag_of(bytes: &[u8]) -> String {
+pub fn etag_of(bytes: &[u8]) -> String {
     use sha2::Digest;
     let h = sha2::Sha256::digest(bytes);
     let hex: String = h.iter().take(12).map(|b| format!("{b:02x}")).collect();
@@ -252,11 +390,14 @@ impl Handler<Body> for Static {
     }
 }
 
-pub async fn serve(service: Arc<Service>, listen: &str, static_dir: Option<PathBuf>) -> Result<()> {
+pub async fn serve(content: Arc<Content>, listen: &str, static_dir: Option<PathBuf>) -> Result<()> {
     let log = loga::Log::new_root(loga::INFO);
     let mut router: PathRouter<Body> = PathRouter::default();
     router
-        .insert("/mcp", Box::new(Mcp(service)))
+        .insert("/mcp", Box::new(Mcp(content.clone())))
+        .map_err(anyhow::Error::msg)?;
+    router
+        .insert("/content", Box::new(ContentFiles(content)))
         .map_err(anyhow::Error::msg)?;
     if let Some(dir) = static_dir {
         router

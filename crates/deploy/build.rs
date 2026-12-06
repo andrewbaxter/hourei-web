@@ -1,6 +1,6 @@
 //! Generates typed adastra node builders for the Google Terraform provider
 //! resources the deployment uses. The provider binary comes from
-//! `$HOREI_PROVIDERS/google` (nix: `nix build .#providers`; the flake sets the
+//! `$HOREI_PROVIDERS/google` (nix: `nix-build -A providers`; default.nix sets the
 //! variable for every build) or `deploy/providers/google` for plain cargo.
 
 use std::path::PathBuf;
@@ -26,6 +26,8 @@ fn main() {
             "google_site_verification_web_resource",
             "google_dns_record_set",
             "google_cloud_run_domain_mapping",
+            "google_storage_bucket",
+            "google_storage_bucket_iam_member",
         ],
     )
     .unwrap_or_else(|e| panic!("generating Google provider bindings: {e}"));

@@ -1,0 +1,3 @@
+[submodule "laws"]
+	path = laws
+	url = https://github.com/andrewbaxter/hourei.git
