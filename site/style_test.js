@@ -1,7 +1,7 @@
 /// <reference path="style_export.d.ts" />
 // Mock pages for reviewing the presentation layer without data, wasm or a
 // server: open index_test.html#<page>. Pages: #index #toc #article #decl #form
-// #mcp #ai #atoms. Each page is built from the same components the Rust
+// #mcp #ai #search #atoms. Each page is built from the same components the Rust
 // application uses, with sample content.
 document.addEventListener("DOMContentLoaded", () => {
   /** @type {Presentation} */
@@ -417,6 +417,53 @@ document.addEventListener("DOMContentLoaded", () => {
         }).root,
       ]);
     },
+    search: () => {
+      const hit = (context, label, text, pill) => {
+        const [lb, lm, la] = label;
+        const [tb, tm, ta] = text || ["", "", ""];
+        return p.leafSearchHit({
+          href: "#article",
+          context,
+          labelBefore: lb,
+          labelMark: lm,
+          labelAfter: la,
+          textBefore: tb,
+          textMark: tm,
+          textAfter: ta,
+          pill,
+        }).root;
+      };
+      return stack([
+        p.contPar({ children: [txt("検索範囲: 銀行法 · "), link("すべての法令を検索", "#search")] }).root,
+        p.contSection({
+          title: "名前",
+          body: stack([
+            hit("銀行法 › 第七章の六　電子決済等代行業 › 第一節　通則", ["第五十二条の六十一の二　（", "登録", "）"]),
+            hit(
+              "銀行法 › 第一章　総則 › 第二条　（定義等） › ２２",
+              ["電子決済等代行業者", "", ""],
+              [
+                "第二条第二十二項: 電子決済等代行業者とは、第五十二条の六十一の二の",
+                "登録",
+                "を受けて電子決済等代行業を営む者をいう。",
+              ],
+              "定義",
+            ),
+          ]),
+        }).root,
+        p.contSection({
+          title: "本文",
+          body: stack([
+            hit(
+              "銀行法 › 第七章の六　電子決済等代行業 › 第一節　通則 › 第五十二条の六十一の二　（登録）",
+              ["１", "", ""],
+              ["電子決済等代行業は、内閣総理大臣の", "登録", "を受けた者でなければ、営むことができない。"],
+            ),
+            p.contPar({ children: [p.inputButton({ text: "さらに表示", primary: false }).root] }).root,
+          ]),
+        }).root,
+      ]);
+    },
     atoms: () =>
       stack([
         p.pageTitle({ title: "Atoms", subtitle: txt("every small component, side by side") }).root,
@@ -491,9 +538,15 @@ document.addEventListener("DOMContentLoaded", () => {
     detail: "変更 8 · 廃止 1",
     warning: page === "conflict" ? "この組み合わせは同時に適用できません" : undefined,
   }).root;
+  const search = p.inputSearch({
+    placeholder: "検索",
+    value: page === "search" ? "登録" : "",
+    clearLabel: "検索をやめる",
+  }).root;
   document.body.append(
     p.pageMain({
       crumbs,
+      search,
       status: txt(""),
       bar,
       body: build(),

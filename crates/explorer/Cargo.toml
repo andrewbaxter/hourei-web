@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 horei-api = { path = "../../laws/crates/api" }
 horei-eval = { path = "../../laws/crates/eval" }
+horei-search = { path = "../../laws/crates/search" }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 wasm-bindgen = "0.2"
@@ -20,6 +22,7 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = [
   "Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement",
   "Node", "Text", "Event", "EventTarget", "Location", "Navigator", "Response", "Storage", "DomTokenList", "ScrollIntoViewOptions", "console", "KeyboardEvent", "NodeList",
+  "Request", "RequestInit", "Headers", "Cache", "CacheStorage", "History",
 ] }
 
 [lints]

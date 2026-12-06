@@ -152,7 +152,8 @@
           ss(uniq("page_header"), {
             "": (s) => {
               s.display = "flex";
-              s.gap = pL;
+              s.flexWrap = "wrap";
+              s.gap = `${pS} ${pL}`;
               s.alignItems = "baseline";
               s.padding = `${pS} ${pM}`;
               s.borderBottom = `1px solid ${varCLine}`;
@@ -175,6 +176,7 @@
               ),
             },
           ),
+          args.search,
           e(
             "span",
             {},
@@ -235,6 +237,132 @@
     );
     return { root: e("div", {}, { children_: [header, args.bar ?? null, main, footer] }) };
   };
+
+  // ---- search ----------------------------------------------------------------
+
+  // The search box. The clear button shows only while there is text (pure CSS:
+  // it follows an input whose placeholder is not shown).
+  presentation.inputSearch = (args) => {
+    const input = e("input", {
+      type: "text",
+      role: "searchbox",
+      placeholder: args.placeholder,
+      value: args.value,
+      "aria-label": args.placeholder,
+      autocomplete: "off",
+      spellcheck: false,
+    });
+    const clear = e("button", {
+      type: "button",
+      textContent: "×",
+      title: args.clearLabel,
+      "aria-label": args.clearLabel,
+    });
+    return {
+      root: e(
+        "span",
+        { role: "search" },
+        {
+          styles_: [
+            ss(uniq("search"), {
+              "": (s) => {
+                s.display = "inline-flex";
+                s.alignItems = "center";
+                s.flex = "1 1 16rem";
+                s.maxWidth = "28rem";
+                s.border = `1px solid ${varCLine}`;
+                s.borderRadius = radius;
+                s.background = varCBg;
+              },
+              ":focus-within": (s) => {
+                s.borderColor = varCAccent;
+              },
+              " > input": (s) => {
+                s.flex = "1";
+                s.minWidth = "0";
+                s.border = "none";
+                s.outline = "none";
+                s.background = "transparent";
+                s.color = varCFg;
+                s.padding = `${pXS} ${pS}`;
+              },
+              " > button": (s) => {
+                s.border = "none";
+                s.background = "transparent";
+                s.color = varCMuted;
+                s.cursor = "pointer";
+                s.fontSize = "1.1rem";
+                s.lineHeight = "1";
+                s.padding = `0 ${pS}`;
+              },
+              " > button:hover": (s) => {
+                s.color = varCFg;
+              },
+              " > input:placeholder-shown + button": (s) => {
+                s.visibility = "hidden";
+              },
+            }),
+          ],
+          children_: [input, clear],
+        },
+      ),
+      input,
+      clear,
+    };
+  };
+  const classMark = ss(uniq("search_mark"), {
+    "": (s) => {
+      s.background = varCNeeded;
+      s.color = "inherit";
+      s.borderRadius = "2px";
+    },
+  });
+  /** before, marked, after as text nodes and a <mark>. */
+  const marked = (before, mark, after) => [
+    document.createTextNode(before),
+    mark ? e("mark", { textContent: mark }, { styles_: [classMark] }) : null,
+    document.createTextNode(after),
+  ];
+  presentation.leafSearchHit = (args) => ({
+    root: e(
+      "div",
+      {},
+      {
+        styles_: [
+          ss(uniq("search_hit"), {
+            "": (s) => {
+              s.padding = `${pS} 0`;
+              s.borderBottom = `1px solid ${varCLine}`;
+            },
+            " > .ctx": (s) => {
+              s.display = "block";
+              s.fontSize = ".8rem";
+              s.color = varCMuted;
+            },
+            " > a": (s) => {
+              s.fontWeight = "600";
+              s.textDecoration = "none";
+            },
+            " > a:hover": (s) => {
+              s.textDecoration = "underline";
+            },
+            " > .text": (s) => {
+              s.display = "block";
+              s.fontSize = ".9rem";
+            },
+          }),
+        ],
+        children_: [
+          args.context ? e("span", { className: "ctx", textContent: args.context }) : null,
+          args.pill ? e("span", { textContent: args.pill }, { styles_: [classPill] }) : null,
+          e("a", { href: args.href }, { children_: marked(args.labelBefore, args.labelMark, args.labelAfter) }),
+          args.textMark
+            ? e("span", { className: "text" }, { children_: marked(args.textBefore, args.textMark, args.textAfter) })
+            : null,
+        ],
+      },
+    ),
+  });
 
   // The state of the law being shown. Sits under the header on every page, so
   // a reader always sees which law they are reading.

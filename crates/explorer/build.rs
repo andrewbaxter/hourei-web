@@ -20,7 +20,9 @@ fn main() {
         );
     #[rustfmt::skip]
     let funcs: &[Func] = &[
-    Func { name: "pageMain", args: &[("crumbs", ArrEl), ("status", El), ("bar", OptEl), ("body", El), ("footer", Str), ("footerLinkText", Str), ("footerLinkHref", Str)], rets: &[] },
+    Func { name: "pageMain", args: &[("crumbs", ArrEl), ("search", El), ("status", El), ("bar", OptEl), ("body", El), ("footer", Str), ("footerLinkText", Str), ("footerLinkHref", Str)], rets: &[] },
+    Func { name: "inputSearch", args: &[("placeholder", Str), ("value", Str), ("clearLabel", Str)], rets: &[("input", El), ("clear", El)] },
+    Func { name: "leafSearchHit", args: &[("href", Str), ("context", Str), ("labelBefore", Str), ("labelMark", Str), ("labelAfter", Str), ("textBefore", Str), ("textMark", Str), ("textAfter", Str), ("pill", OptStr)], rets: &[] },
     Func { name: "contViewBar", args: &[("dateLabel", Str), ("date", El), ("billsLabel", Str), ("bills", ArrEl), ("summary", Str), ("detail", OptStr), ("warning", OptStr)], rets: &[] },
     Func { name: "inputCheck", args: &[("label", Str), ("checked", Bool)], rets: &[("input", El)] },
     Func { name: "pageTitle", args: &[("title", Str), ("subtitle", OptEl)], rets: &[] },
