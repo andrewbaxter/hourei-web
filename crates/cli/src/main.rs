@@ -1,22 +1,33 @@
-use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
-use horei_api::{Decl, Export, Value};
-use horei_eval::{check_vectors, Interpreter};
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use {
+    anyhow::{
+        Context,
+        Result,
+        bail,
+    },
+    clap::{
+        Parser,
+        Subcommand,
+    },
+    horei_api::{
+        Decl,
+        Export,
+        Value,
+    },
+    horei_eval::{
+        Interpreter,
+        check_vectors,
+    },
+    std::{
+        collections::BTreeMap,
+        path::PathBuf,
+    },
+};
 
 #[derive(Parser)]
-#[command(
-    name = "horei",
-    about = "Tools over the Lean corpus export (corpus.json)"
-)]
+#[command(name = "horei", about = "Tools over the Lean corpus export (corpus.json)")]
 struct Cli {
     /// Path to corpus.json written by `#export_corpus`.
-    #[arg(
-        long,
-        env = "HOREI_CORPUS",
-        default_value = "laws/lean/.lake/build/corpus.json"
-    )]
+    #[arg(long, env = "HOREI_CORPUS", default_value = "laws/lean/.lake/build/corpus.json")]
     corpus: PathBuf,
     #[command(subcommand)]
     cmd: Cmd,
@@ -29,9 +40,11 @@ enum Cmd {
     /// List declarations with their citation and whether they have executable IR.
     List,
     /// Print the input schema (form) of a rule as JSON.
-    Form { rule: String },
-    /// Evaluate a rule. Inputs are a JSON object keyed by parameter name whose
-    /// values use the `Value` wire format; omitted parameters are unknown.
+    Form {
+        rule: String,
+    },
+    /// Evaluate a rule. Inputs are a JSON object keyed by parameter name whose values
+    /// use the `Value` wire format; omitted parameters are unknown.
     Eval {
         rule: String,
         /// Path to a JSON file of inputs, or `-` for stdin. Omit for all-unknown.
@@ -41,23 +54,19 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let text = std::fs::read_to_string(&cli.corpus)
-        .with_context(|| format!("reading {}", cli.corpus.display()))?;
+    let text = std::fs::read_to_string(&cli.corpus).with_context(|| format!("reading {}", cli.corpus.display()))?;
     let export = Export::from_json(&text).context("corpus.json does not match horei-api")?;
     match cli.cmd {
         Cmd::CheckVectors => {
             let bad = check_vectors(&export);
             println!("{} vectors, {} mismatches", export.vectors.len(), bad.len());
             for m in &bad {
-                println!(
-                    "  #{} {} expected {} got {}\n      {}",
-                    m.index, m.fn_, m.expected, m.got, m.source
-                );
+                println!("  #{} {} expected {} got {}\n      {}", m.index, m.fn_, m.expected, m.got, m.source);
             }
             if !bad.is_empty() {
                 std::process::exit(1);
             }
-        }
+        },
         Cmd::List => {
             for d in &export.decls {
                 let ir = match (&d.ir, &d.ir_error) {
@@ -73,12 +82,12 @@ fn main() -> Result<()> {
                     println!("       {e}");
                 }
             }
-        }
+        },
         Cmd::Form { rule } => {
             let interp = Interpreter::new(&export);
             let form = interp.form(&rule)?;
             println!("{}", serde_json::to_string_pretty(&form)?);
-        }
+        },
         Cmd::Eval { rule, inputs } => {
             let interp = Interpreter::new(&export);
             let inputs: BTreeMap<String, Value> = match inputs {
@@ -91,7 +100,7 @@ fn main() -> Result<()> {
             if r.value == Value::Unknown && r.needed.is_empty() {
                 bail!("unknown result without needed inputs; this is an interpreter bug");
             }
-        }
+        },
     }
     Ok(())
 }

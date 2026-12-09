@@ -2,28 +2,44 @@
 //! content store (a bucket hourei's CI publishes to, or a local directory),
 //! reloaded when it changes, so the site follows the corpus without a deploy.
 //!
-//! The server shows the newest published version it can read. When the latest
-//! is in a newer format than this build reads (or is broken), it shows the
-//! newest of the versions before it that it can, found through their own
-//! manifests, so a fresh instance (Cloud Run scales to zero) is not left
-//! empty; only the versions publishing keeps are candidates.
+//! The server shows the newest published version it can read. When the latest is
+//! in a newer format than this build reads (or is broken), it shows the newest of
+//! the versions before it that it can, found through their own manifests, so a
+//! fresh instance (Cloud Run scales to zero) is not left empty; only the versions
+//! publishing keeps are candidates.
 //!
 //! Nothing fails quietly. Why newer versions are not shown, and any failed
-//! refresh, is recorded in [`Status`], which `content/latest.json` returns to
-//! the explorer (shown on every page), and logged. At startup, a store that
-//! cannot be read at all is an error, so a misconfigured deploy fails instead
-//! of serving nothing.
+//! refresh, is recorded in [`Status`], which `content/latest.json` returns to the
+//! explorer (shown on every page), and logged. At startup, a store that cannot be
+//! read at all is an error, so a misconfigured deploy fails instead of serving
+//! nothing.
+use {
+    anyhow::{
+        Context,
+        Result,
+    },
+    crate::mcp::Service,
+    horei_site::{
+        publish::{
+            Manifest,
+            content_key,
+            self,
+        },
+        store::Store,
+    },
+    serde::Serialize,
+    std::{
+        collections::BTreeMap,
+        sync::{
+            Arc,
+            Mutex,
+            RwLock,
+        },
+    },
+};
 
-use crate::mcp::Service;
-use anyhow::{Context, Result};
-use horei_site::publish::{self, content_key, Manifest};
-use horei_site::store::Store;
-use serde::Serialize;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, RwLock};
-
-/// Versions kept in memory (the current one and those before it), for pages
-/// loaded before a switch.
+/// Versions kept in memory (the current one and those before it), for pages loaded
+/// before a switch.
 const KEEP: usize = 3;
 
 /// A loaded version: its files (with gzip copies) and the MCP service over it.
@@ -50,8 +66,7 @@ pub struct Status {
     /// What it was generated from (the hourei commit).
     pub source: Option<String>,
     pub published: Option<String>,
-    /// Why the latest published version is not the one shown, or why
-    /// nothing is shown.
+    /// Why the latest published version is not the one shown, or why nothing is shown.
     pub error: Option<String>,
     /// When the store was last checked (UTC).
     pub checked: Option<String>,
@@ -96,17 +111,12 @@ impl Content {
 
     /// A loaded version by id.
     pub fn version(&self, id: &str) -> Option<Arc<Version>> {
-        self.recent
-            .lock()
-            .expect("recent lock")
-            .iter()
-            .find(|v| v.manifest.id == id)
-            .cloned()
+        self.recent.lock().expect("recent lock").iter().find(|v| v.manifest.id == id).cloned()
     }
 
-    /// The first load. Errors reaching or reading the store are returned (the
-    /// server should not start); nothing published, or content this build
-    /// cannot read, is recorded in the status and served as such.
+    /// The first load. Errors reaching or reading the store are returned (the server
+    /// should not start); nothing published, or content this build cannot read, is
+    /// recorded in the status and served as such.
     pub async fn start(&self) -> Result<()> {
         self.store.check_readable().await?;
         let outcome = self.check().await;
@@ -129,18 +139,18 @@ impl Content {
                     eprintln!("content: {why}");
                 }
                 status.error = note.clone();
-            }
+            },
             Ok(Outcome::Refused(why)) => {
                 if status.error.as_deref() != Some(why) {
                     eprintln!("content: {why}");
                 }
                 status.error = Some(why.clone());
-            }
+            },
             Err(e) => {
                 let why = format!("reading {}: {e:#}", self.store.describe());
                 eprintln!("content: {why}");
                 status.error = Some(why);
-            }
+            },
         }
         if let Some(v) = self.current() {
             status.id = Some(v.manifest.id.clone());
@@ -151,27 +161,21 @@ impl Content {
         }
     }
 
-    /// Find the newest published version this build can read: the latest,
-    /// else the versions before it, newest first, until the one already shown.
+    /// Find the newest published version this build can read: the latest, else the
+    /// versions before it, newest first, until the one already shown.
     async fn check(&self) -> Result<Outcome> {
         let Some((latest, _)) = publish::latest(&self.store).await? else {
-            return Ok(Outcome::Refused(format!(
-                "nothing is published in {} yet",
-                self.store.describe()
-            )));
+            return Ok(Outcome::Refused(format!("nothing is published in {} yet", self.store.describe())));
         };
         let shown = self.current().map(|v| v.manifest.id.clone());
-        let candidates: Vec<String> = std::iter::once(latest.id.clone())
-            .chain(latest.previous.iter().cloned())
-            .collect();
+        let candidates: Vec<String> =
+            std::iter::once(latest.id.clone()).chain(latest.previous.iter().cloned()).collect();
+
         // Why each newer version was passed over.
         let mut skipped: Vec<String> = Vec::new();
         let note = |skipped: &[String]| {
             (!skipped.is_empty()).then(|| {
-                format!(
-                    "newer published content cannot be shown: {}",
-                    skipped.join("; ")
-                )
+                format!("newer published content cannot be shown: {}", skipped.join("; "))
             })
         };
         for (i, id) in candidates.iter().enumerate() {
@@ -188,9 +192,7 @@ impl Content {
                 continue;
             };
             if let Some(why) = manifest.unreadable() {
-                skipped.push(format!(
-                    "{why}; a deploy of hourei-web built against the newer hourei can show it"
-                ));
+                skipped.push(format!("{why}; a deploy of hourei-web built against the newer hourei can show it"));
                 continue;
             }
             let files = publish::fetch(&self.store, &manifest).await?;
@@ -200,11 +202,13 @@ impl Content {
                 Err(e) => {
                     skipped.push(format!("{e:#}"));
                     continue;
-                }
+                },
             };
             eprintln!(
                 "content: showing version {} ({}, published {})",
-                version.manifest.id, version.manifest.source, version.manifest.published
+                version.manifest.id,
+                version.manifest.source,
+                version.manifest.published
             );
             *self.current.write().expect("content lock") = Some(version.clone());
             let mut recent = self.recent.lock().expect("recent lock");
@@ -212,37 +216,34 @@ impl Content {
             recent.truncate(KEEP);
             return Ok(Outcome::Loaded(note(&skipped)));
         }
-        Ok(Outcome::Refused(format!(
-            "no published version in {} can be shown: {}",
-            self.store.describe(),
-            skipped.join("; ")
-        )))
+        Ok(
+            Outcome::Refused(
+                format!("no published version in {} can be shown: {}", self.store.describe(), skipped.join("; ")),
+            ),
+        )
     }
 
-    /// A file of a version that is not in memory (a page opened before a
-    /// switch further back than `KEEP`), straight from the store.
+    /// A file of a version that is not in memory (a page opened before a switch
+    /// further back than `KEEP`), straight from the store.
     pub async fn fetch_file(&self, id: &str, file: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .store
-            .get(&content_key(id, file))
-            .await?
-            .map(|(b, _)| b))
+        Ok(self.store.get(&content_key(id, file)).await?.map(|(b, _)| b))
     }
 }
 
-/// Build a version from its files: the MCP service over them, and gzip
-/// copies for serving.
+/// Build a version from its files: the MCP service over them, and gzip copies for
+/// serving.
 pub fn load(manifest: Manifest, files: BTreeMap<String, Vec<u8>>) -> Result<Version> {
-    let service = Service::from_files(&files)
-        .with_context(|| format!("content version {} is unusable", manifest.id))?;
-    let files = files
-        .into_iter()
-        .map(|(path, bytes)| {
-            let gzip = (bytes.len() > 1024).then(|| gzip(&bytes));
-            let etag = crate::http::etag_of(&bytes);
-            (path, File { bytes, gzip, etag })
+    let service =
+        Service::from_files(&files).with_context(|| format!("content version {} is unusable", manifest.id))?;
+    let files = files.into_iter().map(|(path, bytes)| {
+        let gzip = (bytes.len() > 1024).then(|| gzip(&bytes));
+        let etag = crate::http::etag_of(&bytes);
+        (path, File {
+            bytes,
+            gzip,
+            etag,
         })
-        .collect();
+    }).collect();
     Ok(Version {
         manifest,
         files,
@@ -252,10 +253,10 @@ pub fn load(manifest: Manifest, files: BTreeMap<String, Vec<u8>>) -> Result<Vers
 
 fn gzip(bytes: &[u8]) -> Vec<u8> {
     use std::io::Write;
+
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     e.write_all(bytes).expect("writing to memory");
     e.finish().expect("writing to memory")
 }
-
 #[cfg(test)]
 mod tests;

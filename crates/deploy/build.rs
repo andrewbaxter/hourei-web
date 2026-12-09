@@ -2,16 +2,13 @@
 //! resources the deployment uses. The provider binary comes from
 //! `$HOREI_PROVIDERS/google` (nix: `nix-build -A providers`; default.nix sets the
 //! variable for every build) or `deploy/providers/google` for plain cargo.
-
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo::rerun-if-env-changed=HOREI_PROVIDERS");
-    let dir = std::env::var_os("HOREI_PROVIDERS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/providers")
-        });
+    let dir = std::env::var_os("HOREI_PROVIDERS").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/providers")
+    });
     let dir = dir.canonicalize().unwrap_or(dir);
     println!("cargo::rustc-env=HOREI_PROVIDERS_BUILD={}", dir.display());
     exterra_adastra::generate(
@@ -29,6 +26,5 @@ fn main() {
             "google_storage_bucket",
             "google_storage_bucket_iam_member",
         ],
-    )
-    .unwrap_or_else(|e| panic!("generating Google provider bindings: {e}"));
+    ).unwrap_or_else(|e| panic!("generating Google provider bindings: {e}"));
 }
