@@ -12,21 +12,15 @@ use {
         Value as DeployValue,
     },
     anyhow::{
-        Context,
         Result,
         anyhow,
-        bail,
-    },
-    serde_json::{
-        Value,
-        json,
     },
     std::fmt::Write,
 };
 
-const MARKER: &str = "<!-- horei-deploy-diff -->";
+pub const MARKER: &str = "<!-- horei-deploy-diff -->";
 
-fn env(name: &str) -> Result<String> {
+pub fn env(name: &str) -> Result<String> {
     return std::env::var(name)
         .ok()
         .filter(|v| !v.is_empty())
@@ -68,38 +62,6 @@ fn show_changes(out: &mut String, changes: &[Change]) {
     }
 }
 
-fn show_action(out: &mut String, action: &Action) {
-    match action {
-        Action::Create { node, descriptor, inputs, changes, replaces: None, forced: false } if changes.is_empty() => {
-            writeln!(out, "+ create {}", who(node, descriptor)).unwrap();
-            show_value(out, '+', "inputs", inputs);
-        },
-        Action::Create { node, descriptor, changes, replaces, forced, .. } => {
-            write!(out, "  replace {}", who(node, descriptor)).unwrap();
-            if let Some(instance) = replaces {
-                write!(out, "{instance}").unwrap();
-            }
-            if *forced {
-                write!(out, " (forced)").unwrap();
-            }
-            writeln!(out).unwrap();
-            show_changes(out, changes);
-        },
-        Action::Update { node, descriptor, instance, changes, .. } => {
-            writeln!(out, "  update {}{instance}", who(node, descriptor)).unwrap();
-            show_changes(out, changes);
-        },
-        Action::Delete { node, descriptor, instance } => writeln!(
-            out,
-            "- delete {}{instance}",
-            who(node, descriptor)
-        ).unwrap(),
-        Action::Forget { node, descriptor } => {
-            writeln!(out, "- forget {}", who(node, descriptor)).unwrap()
-        },
-    }
-}
-
 pub(crate) fn render(report: &DiffReport) -> String {
     if report.is_empty() {
         return "no changes\n".into();
@@ -109,7 +71,39 @@ pub(crate) fn render(report: &DiffReport) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        show_action(&mut out, action);
+        {
+            let out: &mut String = &mut out;
+            match action {
+                Action::Create { node, descriptor, inputs, changes, replaces: None, forced: false } if
+                    changes.is_empty() => {
+                    writeln!(out, "+ create {}", who(node, descriptor)).unwrap();
+                    show_value(out, '+', "inputs", inputs);
+                },
+                Action::Create { node, descriptor, changes, replaces, forced, .. } => {
+                    write!(out, "  replace {}", who(node, descriptor)).unwrap();
+                    if let Some(instance) = replaces {
+                        write!(out, "{instance}").unwrap();
+                    }
+                    if *forced {
+                        write!(out, " (forced)").unwrap();
+                    }
+                    writeln!(out).unwrap();
+                    show_changes(out, changes);
+                },
+                Action::Update { node, descriptor, instance, changes, .. } => {
+                    writeln!(out, "  update {}{instance}", who(node, descriptor)).unwrap();
+                    show_changes(out, changes);
+                },
+                Action::Delete { node, descriptor, instance } => writeln!(
+                    out,
+                    "- delete {}{instance}",
+                    who(node, descriptor)
+                ).unwrap(),
+                Action::Forget { node, descriptor } => {
+                    writeln!(out, "- forget {}", who(node, descriptor)).unwrap()
+                },
+            }
+        }
     }
     return out;
 }
@@ -126,81 +120,6 @@ pub fn body(report: &DiffReport) -> String {
     )
 }
 
-/// Add `markdown` to the job summary, when running in Actions.
-pub fn summarize(markdown: &str) -> Result<()> {
-    if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") {
-        use std::io::Write;
-
-        let mut f =
-            std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&path)
-                .with_context(|| format!("opening {path}"))?;
-        writeln!(f, "{markdown}")?;
-    }
-    return Ok(());
-}
-
-/// Create or update this pull request's diff comment.
-pub async fn comment(body: &str) -> Result<()> {
-    let api = std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into());
-    let repo = env("GITHUB_REPOSITORY")?;
-    let token = env("GITHUB_TOKEN")?;
-    let event: Value =
-        serde_json::from_str(&std::fs::read_to_string(env("GITHUB_EVENT_PATH")?).context("reading the event")?)?;
-    let Some(number) = event["pull_request"]["number"].as_u64() else {
-        bail!("not a pull request event");
-    };
-    let client = reqwest::Client::new();
-    let send = |req: reqwest::RequestBuilder| async {
-        let resp =
-            req
-                .bearer_auth(&token)
-                .header("accept", "application/vnd.github+json")
-                .header("user-agent", "horei-deploy")
-                .send()
-                .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if !status.is_success() {
-            bail!("GitHub answered {status}: {text}");
-        }
-        return Ok::<Value, anyhow::Error>(serde_json::from_str(&text).unwrap_or(Value::Null));
-    };
-    let mut existing = None;
-    for page in 1.. {
-        let url = format!("{api}/repos/{repo}/issues/{number}/comments?per_page=100&page={page}");
-        let list = send(client.get(&url)).await?;
-        let Some(items) = list.as_array().filter(|a| !a.is_empty()) else {
-            break;
-        };
-        existing =
-            items
-                .iter()
-                .find(|c| c["body"].as_str().is_some_and(|b| b.starts_with(MARKER)))
-                .and_then(|c| c["id"].as_u64());
-        if existing.is_some() || items.len() < 100 {
-            break;
-        }
-    }
-    match existing {
-        Some(id) => {
-            let url = format!("{api}/repos/{repo}/issues/comments/{id}");
-            send(client.patch(&url).json(&json!({
-                "body": body
-            }))).await?;
-        },
-        None => {
-            let url = format!("{api}/repos/{repo}/issues/{number}/comments");
-            send(client.post(&url).json(&json!({
-                "body": body
-            }))).await?;
-        },
-    }
-    return Ok(());
-}
-
 #[cfg(test)]
 mod tests {
     use {
@@ -209,6 +128,7 @@ mod tests {
             NodeId,
             value::Path,
         },
+        serde_json::json,
         super::*,
     };
 

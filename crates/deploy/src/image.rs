@@ -113,7 +113,7 @@ impl PushedImageRegistration {
             flags.push(format!("{prefix}tls-verify=false"));
         }
         if let Some(t) = &self.tokens {
-            let token = t.token().await.map_err(|e| OpError::failed(e.to_string()))?;
+            let token = t.0.clone();
             flags.push(format!("{prefix}creds"));
             flags.push(format!("oauth2accesstoken:{token}"));
         }

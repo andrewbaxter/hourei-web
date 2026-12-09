@@ -19,10 +19,10 @@ use {
         Result,
     },
     crate::mcp::Service,
+    horei_api::Export,
     horei_site::{
         publish::{
             Manifest,
-            content_key,
             self,
         },
         store::Store,
@@ -37,10 +37,6 @@ use {
         },
     },
 };
-
-/// Versions kept in memory (the current one and those before it), for pages loaded
-/// before a switch.
-const KEEP: usize = 3;
 
 /// A loaded version: its files (with gzip copies) and the MCP service over it.
 pub struct Version {
@@ -196,7 +192,47 @@ impl Content {
                 continue;
             }
             let files = publish::fetch(&self.store, &manifest).await?;
-            let version = match load(manifest, files) {
+            let loaded: Result<Version> = (|| {
+                let service: Result<Service> = (|| {
+                    let full = Export::from_json(crate::mcp::text(&files, "corpus.json")?).context("corpus.json")?;
+                    let base = Export {
+                        views: Vec::new(),
+                        conflicts: Vec::new(),
+                        ..full.clone()
+                    };
+                    let mut service = Service::state(base, &files, "")?;
+                    for v in &full.views {
+                        let export = full.view(&v.id).with_context(|| format!("view {} of corpus.json", v.id))?;
+                        service
+                            .views
+                            .insert(v.id.clone(), Service::state(export, &files, &format!("view/{}/", v.id))?);
+                    }
+                    service.full = full;
+                    return Ok(service);
+                })();
+                let service = service.with_context(|| format!("content version {} is unusable", manifest.id))?;
+                let files = files.into_iter().map(|(path, bytes)| {
+                    let gzip = (bytes.len() > 1024).then(|| {
+                        use std::io::Write;
+
+                        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                        e.write_all(&bytes).expect("writing to memory");
+                        return e.finish().expect("writing to memory");
+                    });
+                    let etag = crate::http::etag_of(&bytes);
+                    return (path, File {
+                        bytes: bytes,
+                        gzip: gzip,
+                        etag: etag,
+                    });
+                }).collect();
+                return Ok(Version {
+                    manifest: manifest,
+                    files: files,
+                    service: Arc::new(service),
+                });
+            })();
+            let version = match loaded {
                 Ok(v) => Arc::new(v),
                 // The store answered; the content itself is broken.
                 Err(e) => {
@@ -213,7 +249,7 @@ impl Content {
             *self.current.write().expect("content lock") = Some(version.clone());
             let mut recent = self.recent.lock().expect("recent lock");
             recent.insert(0, version);
-            recent.truncate(KEEP);
+            recent.truncate(3usize);
             return Ok(Outcome::Loaded(note(&skipped)));
         }
         return Ok(
@@ -222,41 +258,6 @@ impl Content {
             ),
         );
     }
-
-    /// A file of a version that is not in memory (a page opened before a switch
-    /// further back than `KEEP`), straight from the store.
-    pub async fn fetch_file(&self, id: &str, file: &str) -> Result<Option<Vec<u8>>> {
-        return Ok(self.store.get(&content_key(id, file)).await?.map(|(b, _)| b));
-    }
-}
-
-/// Build a version from its files: the MCP service over them, and gzip copies for
-/// serving.
-pub fn load(manifest: Manifest, files: BTreeMap<String, Vec<u8>>) -> Result<Version> {
-    let service =
-        Service::from_files(&files).with_context(|| format!("content version {} is unusable", manifest.id))?;
-    let files = files.into_iter().map(|(path, bytes)| {
-        let gzip = (bytes.len() > 1024).then(|| gzip(&bytes));
-        let etag = crate::http::etag_of(&bytes);
-        return (path, File {
-            bytes: bytes,
-            gzip: gzip,
-            etag: etag,
-        });
-    }).collect();
-    return Ok(Version {
-        manifest: manifest,
-        files: files,
-        service: Arc::new(service),
-    });
-}
-
-fn gzip(bytes: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-
-    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    e.write_all(bytes).expect("writing to memory");
-    return e.finish().expect("writing to memory");
 }
 #[cfg(test)]
 mod tests;

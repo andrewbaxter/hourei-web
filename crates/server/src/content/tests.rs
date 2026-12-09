@@ -6,6 +6,7 @@ use {
     crate::http::ContentFiles,
     horei_site::publish::{
         Published,
+        content_key,
         publish,
     },
     http::{

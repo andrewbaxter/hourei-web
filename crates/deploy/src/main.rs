@@ -29,6 +29,7 @@ use {
             Command,
             run,
         },
+        gcs::GcsAuth,
         store::{
             FileStore,
             StateStore,
@@ -163,27 +164,10 @@ impl Store {
     }
 }
 
-fn load_state_file(path: &Path) -> Result<State> {
-    return match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let json = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-            State::from_json(json).map_err(|e| anyhow!("{}: {e}", path.display()))
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::new()),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-}
-
-fn encode_state(state: &State) -> Vec<u8> {
-    let mut out = serde_json::to_vec_pretty(&state.to_json()).expect("state serializes");
-    out.push(b'\n');
-    return out;
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let tokens = auth::Tokens::from_env().map(Arc::new);
+    let tokens = auth::var(auth::TOKEN_VAR).map(auth::Tokens).map(Arc::new);
     let project = cli.project.clone();
 
     // Only these build the graph from default.nix; the rest work on the state.
@@ -221,7 +205,23 @@ async fn main() -> Result<()> {
         Some(p) => Store::File(FileStore::new(p)),
         None => {
             let bucket = cli.state_bucket.clone().unwrap_or_else(|| format!("{project}-tfstate"));
-            let b = gcs::Bucket::new(&bucket, auth::store_auth()?);
+            let store_auth = 'store_auth: {
+                let from_env =
+                    || GcsAuth::from_env().map_err(|e| anyhow!("Google credentials for the state store: {e}"));
+                if auth::var("GOOGLE_APPLICATION_CREDENTIALS").is_some() {
+                    break 'store_auth from_env();
+                }
+                break 'store_auth match auth::var(auth::TOKEN_VAR) {
+                    Some(t) => Ok(GcsAuth::AccessToken(t)),
+                    None => from_env(),
+                };
+            }?;
+            let endpoint =
+                std::env::var("HOREI_GCS_ENDPOINT")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "https://storage.googleapis.com".into());
+            let b = gcs::Bucket::with_endpoint(&bucket, store_auth, &endpoint);
             let store = b.store(&cli.state_key)?;
             Store::Gcs(b, cli.state_key.clone(), store)
         },
@@ -235,7 +235,13 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let mut registry = Registry::new();
-    let host = exterra_adastra::Host::new_with_log(None, provider_log())?;
+    let inner = exterra_adastra::log_stderr(exterra_adastra::LogLevel::Warn);
+    let provider_log = move |l: &exterra_adastra::ProviderLog| {
+        if !["[DEBUG]", "[TRACE]", "[INFO]"].iter().any(|t| l.message.contains(t)) {
+            inner(l);
+        }
+    };
+    let host = exterra_adastra::Host::new_with_log(None, provider_log)?;
     google::register(&host, &mut registry, &cli.providers.join("google")).await.with_context(|| {
         format!("loading the Google provider from {}", cli.providers.display())
     })?;
@@ -245,7 +251,18 @@ async fn main() -> Result<()> {
     let graph = graph::graph(&cfg);
     if let Cmd::Diff { against, against_sanitized, comment } = &cli.cmd {
         let state = match (against, &store) {
-            (Some(path), _) => load_state_file(path)?,
+            (Some(path), _) => {
+                let path: &Path = path;
+                match std::fs::read_to_string(path) {
+                    Ok(text) => {
+                        let json =
+                            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+                        State::from_json(json).map_err(|e| anyhow!("{}: {e}", path.display()))
+                    },
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::new()),
+                    Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+                }?
+            },
             (None, Store::Gcs(bucket, key, _)) if *against_sanitized => {
                 bucket.store(&gcs::sanitized_key(key))?.load().await?.0
             },
@@ -255,9 +272,81 @@ async fn main() -> Result<()> {
         let report = adastra::diff_with(&graph, &state, &registry, &options).await?;
         println!("{}", github::render(&report));
         let body = github::body(&report);
-        github::summarize(&body)?;
+        if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") {
+            use std::io::Write;
+
+            let markdown: &str = &body;
+            let mut f =
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(&path)
+                    .with_context(|| format!("opening {path}"))?;
+            writeln!(f, "{markdown}")?;
+        }
         if *comment {
-            github::comment(&body).await.context("commenting on the pull request")?;
+            let body: &str = &body;
+            async {
+                let api = std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into());
+                let repo = github::env("GITHUB_REPOSITORY")?;
+                let token = github::env("GITHUB_TOKEN")?;
+                let event: serde_json::Value =
+                    serde_json::from_str(
+                        &std::fs::read_to_string(github::env("GITHUB_EVENT_PATH")?).context("reading the event")?,
+                    )?;
+                let Some(number) = event["pull_request"]["number"].as_u64() else {
+                    bail!("not a pull request event");
+                };
+                let client = reqwest::Client::new();
+                let send = |req: reqwest::RequestBuilder| async {
+                    let resp =
+                        req
+                            .bearer_auth(&token)
+                            .header("accept", "application/vnd.github+json")
+                            .header("user-agent", "horei-deploy")
+                            .send()
+                            .await?;
+                    let status = resp.status();
+                    let text = resp.text().await?;
+                    if !status.is_success() {
+                        bail!("GitHub answered {status}: {text}");
+                    }
+                    return Ok::<serde_json::Value, anyhow::Error>(
+                        serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+                    );
+                };
+                let mut existing = None;
+                for page in 1.. {
+                    let url = format!("{api}/repos/{repo}/issues/{number}/comments?per_page=100&page={page}");
+                    let list = send(client.get(&url)).await?;
+                    let Some(items) = list.as_array().filter(|a| !a.is_empty()) else {
+                        break;
+                    };
+                    existing =
+                        items
+                            .iter()
+                            .find(|c| c["body"].as_str().is_some_and(|b| b.starts_with(github::MARKER)))
+                            .and_then(|c| c["id"].as_u64());
+                    if existing.is_some() || items.len() < 100 {
+                        break;
+                    }
+                }
+                match existing {
+                    Some(id) => {
+                        let url = format!("{api}/repos/{repo}/issues/comments/{id}");
+                        send(client.patch(&url).json(&serde_json::json!({
+                            "body": body
+                        }))).await?;
+                    },
+                    None => {
+                        let url = format!("{api}/repos/{repo}/issues/{number}/comments");
+                        send(client.post(&url).json(&serde_json::json!({
+                            "body": body
+                        }))).await?;
+                    },
+                }
+                return Ok::<(), anyhow::Error>(());
+            }.await.context("commenting on the pull request")?;
         }
         return Ok(());
     }
@@ -305,7 +394,9 @@ async fn sanitize(store: &Store, registry: &Registry, local: Option<&Path>) -> R
                 std::fs::create_dir_all(dir)?;
             }
         }
-        std::fs::write(local, encode_state(&clean)).with_context(|| format!("writing {}", local.display()))?;
+        let mut encoded = serde_json::to_vec_pretty(&clean.to_json()).expect("state serializes");
+        encoded.push(b'\n');
+        std::fs::write(local, encoded).with_context(|| format!("writing {}", local.display()))?;
         eprintln!("sanitized state: {}", local.display());
     }
     if let Store::Gcs(bucket, key, _) = store {
@@ -316,16 +407,4 @@ async fn sanitize(store: &Store, registry: &Registry, local: Option<&Path>) -> R
         eprintln!("sanitized state: {}", bucket.describe(&key));
     }
     return Ok(());
-}
-
-/// The google provider writes Go `log` lines (`2026/01/01 00:00:00 [DEBUG] …`) to
-/// stderr, which exterra reports at warn level since they are not structured. Keep
-/// real warnings and errors, drop the debug chatter.
-fn provider_log() -> impl Fn(&exterra_adastra::ProviderLog) + Send + Sync + 'static {
-    let inner = exterra_adastra::log_stderr(exterra_adastra::LogLevel::Warn);
-    return move |l: &exterra_adastra::ProviderLog| {
-        if !["[DEBUG]", "[TRACE]", "[INFO]"].iter().any(|t| l.message.contains(t)) {
-            inner(l);
-        }
-    };
 }

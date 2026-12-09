@@ -8,6 +8,14 @@ use {
         Parser,
         Subcommand,
     },
+    htwrap::htserve::{
+        handler::{
+            Handler,
+            Limits,
+            PathRouter,
+        },
+        responses::Body,
+    },
     std::{
         path::PathBuf,
         sync::Arc,
@@ -61,7 +69,48 @@ fn main() -> Result<()> {
             let Some(version) = content.current() else {
                 bail!("no content to serve: {}", content.status().error.unwrap_or_default());
             };
-            stdio(&version.service)
+
+            use std::io::{
+                BufRead,
+                Write,
+            };
+
+            let service: &mcp::Service = &version.service;
+            let stdin = std::io::stdin();
+            let mut out = std::io::stdout().lock();
+            for line in stdin.lock().lines() {
+                let line = line?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let msg: serde_json::Value = match serde_json::from_str(&line) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let r = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": null,
+                            "error": {
+                                "code":- 32700,
+                                "message": e.to_string()
+                            }
+                        });
+                        writeln!(out, "{r}")?;
+                        out.flush()?;
+                        continue;
+                    },
+                };
+                let replies: Vec<serde_json::Value> = match &msg {
+                    serde_json::Value::Array(batch) => {
+                        batch.iter().filter_map(|m| service.handle(m)).collect()
+                    },
+                    m => service.handle(m).into_iter().collect(),
+                };
+                for r in replies {
+                    writeln!(out, "{r}")?;
+                }
+                out.flush()?;
+            }
+            Ok(())
         },
         Cmd::Serve { listen, static_dir, refresh_seconds } => rt.block_on(async move {
             let refresher = content.clone();
@@ -73,50 +122,21 @@ fn main() -> Result<()> {
                     refresher.refresh().await;
                 }
             });
-            return http::serve(content, &listen, static_dir).await;
+            let listen: &str = &listen;
+            let log = loga::Log::new_root(loga::INFO);
+            let mut router: PathRouter<Body> = PathRouter::default();
+            router.insert("/mcp", Box::new(http::Mcp(content.clone()))).map_err(anyhow::Error::msg)?;
+            router.insert("/content", Box::new(http::ContentFiles(content))).map_err(anyhow::Error::msg)?;
+            if let Some(dir) = static_dir {
+                router.insert("", Box::new(http::Static::new(dir))).map_err(anyhow::Error::msg)?;
+            }
+            let handler: Arc<dyn Handler<Body>> = Arc::new(router);
+            let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("binding {listen}"))?;
+            eprintln!("horei-server listening on http://{listen}/ (MCP at /mcp)");
+            loop {
+                let (stream, _) = listener.accept().await?;
+                htwrap::htserve::handler::root_handle_http(&log, Limits::default(), handler.clone(), stream);
+            }
         }),
     };
-}
-
-fn stdio(service: &mcp::Service) -> Result<()> {
-    use std::io::{
-        BufRead,
-        Write,
-    };
-
-    let stdin = std::io::stdin();
-    let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let msg: serde_json::Value = match serde_json::from_str(&line) {
-            Ok(m) => m,
-            Err(e) => {
-                let r = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": null,
-                    "error": {
-                        "code":- 32700,
-                        "message": e.to_string()
-                    }
-                });
-                writeln!(out, "{r}")?;
-                out.flush()?;
-                continue;
-            },
-        };
-        let replies: Vec<serde_json::Value> = match &msg {
-            serde_json::Value::Array(batch) => {
-                batch.iter().filter_map(|m| service.handle(m)).collect()
-            },
-            m => service.handle(m).into_iter().collect(),
-        };
-        for r in replies {
-            writeln!(out, "{r}")?;
-        }
-        out.flush()?;
-    }
-    return Ok(());
 }

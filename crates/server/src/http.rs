@@ -5,11 +5,8 @@
 //! (immutable); the rest of the path space serves the static explorer when
 //! `--static` is set.
 use {
-    anyhow::{
-        Context,
-        Result,
-    },
     crate::content::Content,
+    horei_site::publish::content_key,
     http::{
         Response,
         StatusCode,
@@ -20,8 +17,6 @@ use {
         handler::{
             Handler,
             HandlerArgs,
-            Limits,
-            PathRouter,
             async_trait,
         },
         responses::{
@@ -46,9 +41,7 @@ use {
     },
 };
 
-const MAX_BODY: usize = 4 << 20;
-
-struct Mcp(Arc<Content>);
+pub struct Mcp(pub Arc<Content>);
 
 fn status(code: StatusCode) -> Response<Body> {
     return Response::builder().status(code).body(body_empty()).unwrap();
@@ -69,7 +62,7 @@ impl Handler<Body> for Mcp {
             Ok(c) => c.to_bytes(),
             Err(_) => return status(StatusCode::BAD_REQUEST),
         };
-        if bytes.len() > MAX_BODY {
+        if bytes.len() > (4 << 20) as usize {
             return status(StatusCode::PAYLOAD_TOO_LARGE);
         }
         let msg: serde_json::Value = match serde_json::from_slice(&bytes) {
@@ -137,7 +130,7 @@ impl Handler<Body> for Mcp {
 /// `index.html` above all, is revalidated by ETag. Compressed copies (`x.br`,
 /// `x.gz`) next to a file are served when the client accepts them, so nothing is
 /// compressed at request time.
-struct Static {
+pub struct Static {
     root: PathBuf,
     /// ETags by served file, keyed with size and mtime so edits in a dev tree are
     /// noticed; nix-built trees never change.
@@ -192,7 +185,7 @@ fn etag_matches(headers: &http::HeaderMap, etag: &str) -> bool {
 }
 
 impl Static {
-    fn new(root: PathBuf) -> Static {
+    pub fn new(root: PathBuf) -> Static {
         return Static {
             root: root,
             etags: Default::default(),
@@ -358,9 +351,7 @@ impl ContentFiles {
                 body_full(bytes.clone())
             }).unwrap();
         }
-
-        // A version no longer in memory (a page opened long before a switch).
-        return match self.0.fetch_file(id, file).await {
+        return match self.0.store.get(&content_key(id, file)).await.map(|got| got.map(|(b, _)| b)) {
             Ok(Some(bytes)) => Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CACHE_CONTROL, IMMUTABLE)
@@ -398,23 +389,6 @@ pub fn etag_of(bytes: &[u8]) -> String {
 impl Handler<Body> for Static {
     async fn handle(&self, args: HandlerArgs<'_>) -> Response<Body> {
         self.respond(&args.head.method, args.subpath, &args.head.headers).await
-    }
-}
-
-pub async fn serve(content: Arc<Content>, listen: &str, static_dir: Option<PathBuf>) -> Result<()> {
-    let log = loga::Log::new_root(loga::INFO);
-    let mut router: PathRouter<Body> = PathRouter::default();
-    router.insert("/mcp", Box::new(Mcp(content.clone()))).map_err(anyhow::Error::msg)?;
-    router.insert("/content", Box::new(ContentFiles(content))).map_err(anyhow::Error::msg)?;
-    if let Some(dir) = static_dir {
-        router.insert("", Box::new(Static::new(dir))).map_err(anyhow::Error::msg)?;
-    }
-    let handler: Arc<dyn Handler<Body>> = Arc::new(router);
-    let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("binding {listen}"))?;
-    eprintln!("horei-server listening on http://{listen}/ (MCP at /mcp)");
-    loop {
-        let (stream, _) = listener.accept().await?;
-        htwrap::htserve::handler::root_handle_http(&log, Limits::default(), handler.clone(), stream);
     }
 }
 #[cfg(test)]

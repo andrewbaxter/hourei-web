@@ -20,15 +20,6 @@ pub struct Bucket {
 }
 
 impl Bucket {
-    pub fn new(name: &str, auth: GcsAuth) -> Bucket {
-        let endpoint =
-            std::env::var("HOREI_GCS_ENDPOINT")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "https://storage.googleapis.com".into());
-        return Bucket::with_endpoint(name, auth, &endpoint);
-    }
-
     pub fn with_endpoint(name: &str, auth: GcsAuth, endpoint: &str) -> Bucket {
         return Bucket {
             name: name.into(),

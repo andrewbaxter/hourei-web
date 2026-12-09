@@ -27,9 +27,6 @@ use {
     },
 };
 
-/// Image versions the registry keeps; older ones are pruned a day after upload.
-pub const KEEP_IMAGES: usize = 10;
-
 /// Everything the graph depends on that is not code: where to deploy and which
 /// image to run.
 #[derive(Clone, Debug)]
@@ -64,13 +61,6 @@ pub struct Domain {
     pub zone: String,
     pub zone_project: String,
 }
-
-/// Google's front-end addresses that Cloud Run gives for domain mappings at a zone
-/// apex, where a CNAME (to `ghs.googlehosted.com`) cannot go. The front end routes
-/// by host name, so they serve any mapped domain.
-pub const FRONTEND_A: &[&str] = &["216.239.32.21", "216.239.34.21", "216.239.36.21", "216.239.38.21"];
-pub const FRONTEND_AAAA: &[&str] =
-    &["2001:4860:4802:32::15", "2001:4860:4802:34::15", "2001:4860:4802:36::15", "2001:4860:4802:38::15"];
 
 #[derive(Clone, Debug)]
 pub enum ImageSource {
@@ -124,11 +114,6 @@ pub mod id {
 /// orders the service after the account explicitly.
 pub fn run_account_email(cfg: &Config) -> String {
     format!("{}-run@{}.iam.gserviceaccount.com", cfg.name, cfg.project)
-}
-
-/// The Artifact Registry Docker repository host for a region.
-pub fn registry_host(region: &str) -> String {
-    format!("{region}-docker.pkg.dev")
 }
 
 pub fn graph(cfg: &Config) -> Graph {
@@ -205,7 +190,7 @@ pub fn graph(cfg: &Config) -> Graph {
                                         [
                                             BuildGoogleArtifactRegistryRepositoryInputsCleanupPoliciesMostRecentVersions {}
                                                 .build()
-                                                .set_keep_count(KEEP_IMAGES as f64),
+                                                .set_keep_count(10_f64),
                                         ],
                                     ),
                                 ),
@@ -236,7 +221,7 @@ pub fn graph(cfg: &Config) -> Graph {
                 descriptor: "server image".into(),
                 archive: archive.into(),
                 drv: drv.into(),
-                repository: format!("{}/{}/{}/server", registry_host(&cfg.region), cfg.project, cfg.name)
+                repository: format!("{}-docker.pkg.dev/{}/{}/server", cfg.region, cfg.project, cfg.name)
                     .as_str()
                     .into(),
                 insecure: false.into(),
@@ -426,7 +411,10 @@ pub fn graph(cfg: &Config) -> Graph {
             )
             .after(EventRef::Node(verified.base().node.clone()))
             .add(&mut graph);
-        for (key, type_, addrs) in [("a", "A", FRONTEND_A), ("aaaa", "AAAA", FRONTEND_AAAA)] {
+        let frontend_a: &[&str] = &["216.239.32.21", "216.239.34.21", "216.239.36.21", "216.239.38.21"];
+        let frontend_aaaa: &[&str] =
+            &["2001:4860:4802:32::15", "2001:4860:4802:34::15", "2001:4860:4802:36::15", "2001:4860:4802:38::15"];
+        for (key, type_, addrs) in [("a", "A", frontend_a), ("aaaa", "AAAA", frontend_aaaa)] {
             record(&mut graph, key, type_, Field::list(addrs.iter().copied()), None);
         }
     }
