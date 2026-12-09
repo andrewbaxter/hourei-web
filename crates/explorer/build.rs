@@ -1,10 +1,3 @@
-//! Describes the presentation components once and generates both sides of the
-//! contract: Rust functions (`$OUT_DIR/style_export.rs`, `include!`d by
-//! `src/js.rs`) that call `window.horeiPresentation.<name>(args)`, and the
-//! TypeScript declaration (`style_export.d.ts`) that `site/style.js` and
-//! `site/style_test.js` are checked against. The declaration is also written into
-//! `site/` when that directory is writable, and a test fails when the committed
-//! copy is stale.
 use std::{
     fmt::Write as _,
     path::Path,
@@ -56,7 +49,6 @@ impl Ty {
 struct Func {
     name: &'static str,
     args: &'static [(&'static str, Ty)],
-    /// Extra returns besides `root`; element or string.
     rets: &'static [(&'static str, Ty)],
 }
 
@@ -83,9 +75,7 @@ fn main() {
         );
     #[rustfmt::skip]
     let funcs: &[Func] = &[
-    // ---- page frame
     Func { name: "pageMain", args: &[("crumbs", ArrEl), ("status", El), ("bar", OptEl), ("body", El), ("footer", Str), ("footerLinkText", Str), ("footerLinkHref", Str)], rets: &[] },
-    // Which state of the law the page shows: a date, and bills to apply.
     Func { name: "contViewBar", args: &[("dateLabel", Str), ("date", El), ("billsLabel", Str), ("bills", ArrEl), ("summary", Str), ("detail", OptStr), ("warning", OptStr)], rets: &[] },
     Func { name: "inputCheck", args: &[("label", Str), ("checked", Bool)], rets: &[("input", El)] },
     Func { name: "pageTitle", args: &[("title", Str), ("subtitle", OptEl)], rets: &[] },
@@ -93,9 +83,7 @@ fn main() {
     Func { name: "contPar", args: &[("children", ArrEl)], rets: &[] },
     Func { name: "contStack", args: &[("children", ArrEl)], rets: &[] },
     Func { name: "contInline", args: &[("children", ArrEl)], rets: &[] },
-    // A column of controls that keep their natural width (contStack stretches).
     Func { name: "contControlGroup", args: &[("children", ArrEl)], rets: &[] },
-    // ---- text and links
     Func { name: "leafText", args: &[("text", Str)], rets: &[] },
     Func { name: "leafNote", args: &[("text", Str)], rets: &[] },
     Func { name: "leafLink", args: &[("text", Str), ("href", Str), ("title", OptStr)], rets: &[] },
@@ -103,34 +91,24 @@ fn main() {
     Func { name: "leafAnchor", args: &[("href", Str)], rets: &[] },
     Func { name: "leafPill", args: &[("text", Str), ("title", OptStr)], rets: &[] },
     Func { name: "leafPillLink", args: &[("text", Str), ("href", Str)], rets: &[] },
-    // A term wherever it appears (declaration page, form question, lists): the source term linked to
-    // its definition, translation, status and citation. status: defined, open, delegated, external.
-    // note says what the status means for the reader (who decides the term, why it is asked directly).
     Func { name: "leafTermCard", args: &[("term", Str), ("translation", OptStr), ("href", Str), ("status", Str), ("statusLabel", Str), ("cite", OptEl), ("note", OptStr)], rets: &[] },
     Func { name: "leafCodeInline", args: &[("text", Str)], rets: &[] },
     Func { name: "leafCodeBlock", args: &[("children", ArrEl)], rets: &[] },
     Func { name: "leafPre", args: &[("text", Str)], rets: &[] },
-    // ---- buttons
     Func { name: "inputButton", args: &[("text", Str), ("primary", Bool)], rets: &[] },
-    // status: cited (count own declarations), covered (an ancestor is cited), partial (descendants are), none
     Func { name: "inputProvisionButton", args: &[("status", Str), ("count", Num), ("path", Str), ("labelLean", Str), ("labelUnencoded", Str)], rets: &[] },
     Func { name: "leafActionLink", args: &[("text", Str), ("href", Str)], rets: &[] },
-    // ---- data display
     Func { name: "leafCoverageBar", args: &[("cited", Num), ("covered", Num), ("partial", Num), ("none", Num), ("title", Str)], rets: &[] },
     Func { name: "leafStatusDot", args: &[("status", Str)], rets: &[] },
     Func { name: "contTable", args: &[("headers", ArrStr), ("rows", Arr2El)], rets: &[] },
     Func { name: "contMetaGrid", args: &[("labels", ArrStr), ("values", ArrEl)], rets: &[] },
     Func { name: "contLinkList", args: &[("hrefs", ArrStr), ("texts", ArrStr), ("notes", ArrStr), ("pillTexts", ArrStr), ("pillHrefs", ArrStr)], rets: &[] },
-    // ---- statute
     Func { name: "contTocNode", args: &[("label", El), ("children", ArrEl), ("container", Bool)], rets: &[] },
     Func { name: "contTocRoot", args: &[("children", ArrEl)], rets: &[] },
     Func { name: "contStatuteElement", args: &[("status", Str), ("id", OptStr), ("button", OptEl), ("title", OptStr), ("text", OptEl), ("anchor", OptEl), ("panel", OptEl), ("children", ArrEl)], rets: &[] },
     Func { name: "contLeanPanel", args: &[], rets: &[] },
     Func { name: "contDeclCard", args: &[("header", ArrEl), ("body", El)], rets: &[] },
-    // ---- graph
     Func { name: "leafDepGraph", args: &[("depLabels", ArrStr), ("depHrefs", ArrStr), ("center", Str), ("centerHref", Str), ("usedLabels", ArrStr), ("usedHrefs", ArrStr)], rets: &[] },
-    // ---- forms
-    // terms: the leafTermCards of terms this input alone decides; source: where the input is declared.
     Func { name: "contFormField", args: &[("name", Str), ("doc", OptStr), ("terms", ArrEl), ("source", OptEl), ("control", El), ("path", Str)], rets: &[] },
     Func { name: "inputSelect", args: &[("values", ArrStr), ("labels", ArrStr), ("unknownLabel", OptStr)], rets: &[] },
     Func { name: "inputText", args: &[("kind", Str), ("placeholder", OptStr), ("value", OptStr), ("size", Num)], rets: &[] },
@@ -142,7 +120,6 @@ fn main() {
     Func { name: "classNeeded", args: &[], rets: &[("value", Str)] },
     Func { name: "classHidden", args: &[], rets: &[("value", Str)] },
     Func { name: "classChatLog", args: &[], rets: &[("value", Str)] },
-    // ---- chat
     Func { name: "contChat", args: &[("controls", ArrEl), ("log", El), ("input", El), ("send", El), ("status", El)], rets: &[] },
     Func { name: "leafChatMessage", args: &[("role", Str), ("who", Str), ("body", El)], rets: &[] },
     Func { name: "leafChatToolNote", args: &[("text", Str)], rets: &[] },
@@ -165,8 +142,6 @@ fn main() {
             }
             out
         };
-
-        // Rust args struct
         writeln!(rs, "pub struct {p}Args {{").unwrap();
         for (a, t) in f.args {
             writeln!(rs, "    pub {}: {},", snake(a), t.rust()).unwrap();
@@ -214,8 +189,6 @@ fn main() {
             }
         }
         rs.push_str("    }\n}\n\n");
-
-        // TS
         let args: Vec<String> = f.args.iter().map(|(a, t)| {
             let (ty, opt) = t.ts();
             format!("{a}{}: {ty}", if opt {
@@ -237,8 +210,6 @@ fn main() {
     let out = std::env::var("OUT_DIR").unwrap();
     std::fs::write(Path::new(&out).join("style_export.rs"), &rs).unwrap();
     std::fs::write(Path::new(&out).join("style_export.d.ts"), &ts).unwrap();
-
-    // Best effort: keep the committed declaration current when the tree is writable.
     let site = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../site/style_export.d.ts");
     if std::fs::read_to_string(&site).ok().as_deref() != Some(ts.as_str()) {
         let _ = std::fs::write(&site, &ts);

@@ -30,8 +30,6 @@ mod mcp;
 #[derive(Parser)]
 #[command(name = "horei-server", about = "MCP server and static host for the Horei corpus")]
 struct Cli {
-    /// Where the corpus content is published: `gs://<bucket>` (hourei's CI publishes
-    /// there) or a directory `horei-site publish --to` wrote.
     #[arg(long, env = "HOREI_CONTENT")]
     content: String,
     #[command(subcommand)]
@@ -40,17 +38,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// MCP over stdio (one JSON-RPC message per line), for local clients.
     McpStdio,
-    /// HTTP: MCP at /mcp (streamable HTTP, stateless) and, if --static is given, the
-    /// explorer's files everywhere else.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: String,
-        /// Directory with index.html, app.js and pkg/ (the `site` package).
         #[arg(long = "static")]
         static_dir: Option<PathBuf>,
-        /// How often to look for a newly published version.
         #[arg(long, default_value_t = 60)]
         refresh_seconds: u64,
     },
@@ -61,8 +54,6 @@ fn main() -> Result<()> {
     let store = horei_site::store::Store::parse(&cli.content)?;
     let content = Arc::new(content::Content::new(store));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("starting the async runtime")?;
-
-    // A store that cannot be read at all stops the server here.
     rt.block_on(content.start()).with_context(|| format!("loading content from {}", content.store.describe()))?;
     return match cli.cmd {
         Cmd::McpStdio => {

@@ -1,9 +1,3 @@
-//! HTTP transport on htwrap: `POST /mcp` is MCP's streamable HTTP in its stateless
-//! form (one JSON response per request, no session, no SSE);
-//! `/content/latest.json` says which content version is shown (and why not the
-//! latest, if it is not), `/content/<id>/<file>` serves a version's files
-//! (immutable); the rest of the path space serves the static explorer when
-//! `--static` is set.
 use {
     crate::content::Content,
     horei_site::publish::content_key,
@@ -51,7 +45,6 @@ fn status(code: StatusCode) -> Response<Body> {
 impl Handler<Body> for Mcp {
     async fn handle(&self, args: HandlerArgs<'_>) -> Response<Body> {
         if args.head.method != http::Method::POST {
-            // No server-initiated stream in the stateless profile.
             return Response::builder()
                 .status(StatusCode::METHOD_NOT_ALLOWED)
                 .header(header::ALLOW, "POST")
@@ -84,7 +77,6 @@ impl Handler<Body> for Mcp {
             },
         };
         let Some(version) = self.0.current() else {
-            // Nothing loaded: say why, as a JSON-RPC error.
             let why = self.0.status().error.unwrap_or_else(|| "no content is loaded".into());
             let r = serde_json::json!({
                 "jsonrpc": "2.0",
@@ -125,15 +117,8 @@ impl Handler<Body> for Mcp {
     }
 }
 
-/// Static files. Everything under `_/` sits in a content-hashed directory (see the
-/// site derivation in `default.nix`), so it is cached forever; every other path,
-/// `index.html` above all, is revalidated by ETag. Compressed copies (`x.br`,
-/// `x.gz`) next to a file are served when the client accepts them, so nothing is
-/// compressed at request time.
 pub struct Static {
     root: PathBuf,
-    /// ETags by served file, keyed with size and mtime so edits in a dev tree are
-    /// noticed; nix-built trees never change.
     etags: Mutex<HashMap<(PathBuf, u64, SystemTime), String>>,
 }
 
@@ -154,8 +139,6 @@ fn content_type(p: &Path) -> &'static str {
     };
 }
 
-/// Precompressed variants the client accepts, best first, as (file extension,
-/// Content-Encoding).
 fn accepted_encodings(headers: &http::HeaderMap) -> Vec<(&'static str, &'static str)> {
     let mut ok = Vec::new();
     for v in headers.get_all(header::ACCEPT_ENCODING) {
@@ -196,8 +179,6 @@ impl Static {
         if method != http::Method::GET && method != http::Method::HEAD {
             return status(StatusCode::METHOD_NOT_ALLOWED);
         }
-
-        // Reject anything but plain descending segments.
         let rel = Path::new(subpath.trim_start_matches('/'));
         if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
             return status(StatusCode::NOT_FOUND);
@@ -275,8 +256,6 @@ impl Static {
     }
 }
 
-/// The content store's versions: `latest.json` (the status, revalidated) and
-/// `<id>/<file>` (immutable: a version never changes).
 pub struct ContentFiles(pub Arc<Content>);
 
 #[async_trait::async_trait]
@@ -291,8 +270,6 @@ impl ContentFiles {
         if method != http::Method::GET && method != http::Method::HEAD {
             return status(StatusCode::METHOD_NOT_ALLOWED);
         }
-
-        // htwrap leaves the path percent-encoded; view ids are Japanese.
         let sub = match percent_encoding::percent_decode_str(subpath).decode_utf8() {
             Ok(s) => s.trim_start_matches('/').to_string(),
             Err(_) => return status(StatusCode::NOT_FOUND),
@@ -351,8 +328,6 @@ impl ContentFiles {
                 body_full(bytes.clone())
             }).unwrap();
         }
-
-        // A version no longer in memory (a page opened long before a switch).
         return match self.0.store.get(&content_key(id, file)).await.map(|got| got.map(|(b, _)| b)) {
             Ok(Some(bytes)) => Response::builder()
                 .status(StatusCode::OK)
@@ -378,7 +353,6 @@ impl ContentFiles {
     }
 }
 
-/// Strong ETag of the bytes served (so each encoding has its own).
 pub fn etag_of(bytes: &[u8]) -> String {
     use sha2::Digest;
 

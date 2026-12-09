@@ -1,12 +1,3 @@
-//! A container image pushed to a registry, as an adastra resource.
-//!
-//! The input is a docker archive built by nix (`.#image`), whose store path
-//! changes whenever the image content does, so a new build replaces the pushed
-//! image and the Cloud Run service picks up the digest. Given the archive's
-//! derivation, creating the resource builds it first, so the image is built only
-//! when it changed and only where it is pushed. Pushing and inspecting go through
-//! `skopeo`, which must be on PATH. Deleting forgets the image without removing it
-//! (see `delete`).
 use {
     adastra::{
         Field,
@@ -22,33 +13,24 @@ use {
 resource!{
     #[type_id = "horei:pushed_image"] pub PushedImage;
     #[derive(Clone, Default)] registration {
-        /// Bearer token source for the registry; `None` for anonymous (local test
-        /// registries).
         pub tokens: Option < Arc < Tokens >>,
     }
     #[derive(Debug, PartialEq)]
     inputs {
-        /// Docker archive (tar, optionally gzipped) to push.
         #[replace]
         archive: String,
-        /// Derivation that builds `archive`; empty when it already exists.
         #[serde(default)]
         #[replace]
         drv: String,
-        /// Repository to push into, without a tag:
-        /// `REGION-docker.pkg.dev/PROJECT/REPO/NAME`.
         #[replace]
         repository: String,
-        /// Plain HTTP registry without certificates (tests only).
         #[serde(default)]
         #[replace]
         insecure: bool,
     }
     #[derive(Debug, PartialEq)]
     outputs {
-        /// `repository:tag`, the mutable name.
         tagged: String,
-        /// `repository@sha256:…`, what the service runs.
         reference: String,
     }
     async fn create(ctx, inputs) {
@@ -72,10 +54,6 @@ resource!{
         }))
     }
     async fn delete(_ctx, _instance, _params) {
-        // Deliberately leaves the image in the registry: earlier Cloud Run revisions
-        // still name it by digest, so deleting it would break rollback, and Artifact
-        // Registry refuses to delete tagged manifests anyway. The repository's cleanup
-        // policy prunes old versions, and destroying the repository removes the rest.
         Ok(())
     }
     async fn fetch(_ctx, instance) {
@@ -105,8 +83,6 @@ resource!{
 }
 
 impl PushedImageRegistration {
-    /// TLS and credential flags; `copy` names the destination side (`--dest-`), the
-    /// single-image commands use the bare names (`--`).
     async fn auth_flags(&self, prefix: &str, insecure: bool) -> Result<Vec<String>, OpError> {
         let mut flags = Vec::new();
         if insecure {
@@ -133,8 +109,6 @@ impl PushedImageRegistration {
     }
 }
 
-/// Tag derived from the archive path: the nix store hash when it is one, otherwise
-/// a hash of the path. Stable per content, short enough to read.
 pub fn tag_for(archive: &str) -> String {
     let base =
         std::path::Path::new(archive).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
@@ -151,7 +125,6 @@ pub fn tag_for(archive: &str) -> String {
 }
 
 async fn skopeo(args: &[String]) -> Result<String, String> {
-    // skopeo unpacks archives under /var/tmp by default, which sandboxes lack.
     let tmp = std::env::temp_dir();
     let out =
         Command::new("skopeo")

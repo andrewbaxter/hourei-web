@@ -1,18 +1,3 @@
-//! The corpus content the server shows: the version `latest.json` names in the
-//! content store (a bucket hourei's CI publishes to, or a local directory),
-//! reloaded when it changes, so the site follows the corpus without a deploy.
-//!
-//! The server shows the newest published version it can read. When the latest is
-//! in a newer format than this build reads (or is broken), it shows the newest of
-//! the versions before it that it can, found through their own manifests, so a
-//! fresh instance (Cloud Run scales to zero) is not left empty; only the versions
-//! publishing keeps are candidates.
-//!
-//! Nothing fails quietly. Why newer versions are not shown, and any failed
-//! refresh, is recorded in [`Status`], which `content/latest.json` returns to the
-//! explorer (shown on every page), and logged. At startup, a store that cannot be
-//! read at all is an error, so a misconfigured deploy fails instead of serving
-//! nothing.
 use {
     anyhow::{
         Context,
@@ -38,7 +23,6 @@ use {
     },
 };
 
-/// A loaded version: its files (with gzip copies) and the MCP service over it.
 pub struct Version {
     pub manifest: Manifest,
     pub files: BTreeMap<String, File>,
@@ -51,20 +35,15 @@ pub struct File {
     pub etag: String,
 }
 
-/// What `content/latest.json` says.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    /// The version shown; `None` when nothing could be loaded.
     pub id: Option<String>,
     pub ir_version: Option<u32>,
     pub site_version: Option<u32>,
-    /// What it was generated from (the hourei commit).
     pub source: Option<String>,
     pub published: Option<String>,
-    /// Why the latest published version is not the one shown, or why nothing is shown.
     pub error: Option<String>,
-    /// When the store was last checked (UTC).
     pub checked: Option<String>,
 }
 
@@ -75,15 +54,9 @@ pub struct Content {
     status: RwLock<Status>,
 }
 
-/// The result of a check that reached the store. Problems with the published
-/// content are shown to users (the status error) rather than returned: only
-/// failing to reach the store is an error (fatal at startup).
 enum Outcome {
-    /// A version was loaded; why newer ones were passed over, if they were.
     Loaded(Option<String>),
-    /// The version shown is still the newest readable one.
     Unchanged(Option<String>),
-    /// Nothing can be shown, and why.
     Refused(String),
 }
 
@@ -105,14 +78,10 @@ impl Content {
         return self.status.read().expect("status lock").clone();
     }
 
-    /// A loaded version by id.
     pub fn version(&self, id: &str) -> Option<Arc<Version>> {
         return self.recent.lock().expect("recent lock").iter().find(|v| v.manifest.id == id).cloned();
     }
 
-    /// The first load. Errors reaching or reading the store are returned (the server
-    /// should not start); nothing published, or content this build cannot read, is
-    /// recorded in the status and served as such.
     pub async fn start(&self) -> Result<()> {
         self.store.check_readable().await?;
         let outcome = self.check().await;
@@ -120,7 +89,6 @@ impl Content {
         return outcome.map(|_| ());
     }
 
-    /// One periodic check: failures are recorded and logged, never returned.
     pub async fn refresh(&self) {
         let outcome = self.check().await;
         self.record(&outcome);
@@ -157,8 +125,6 @@ impl Content {
         }
     }
 
-    /// Find the newest published version this build can read: the latest, else the
-    /// versions before it, newest first, until the one already shown.
     async fn check(&self) -> Result<Outcome> {
         let Some((latest, _)) = publish::latest(&self.store).await? else {
             return Ok(Outcome::Refused(format!("nothing is published in {} yet", self.store.describe())));
@@ -166,8 +132,6 @@ impl Content {
         let shown = self.current().map(|v| v.manifest.id.clone());
         let candidates: Vec<String> =
             std::iter::once(latest.id.clone()).chain(latest.previous.iter().cloned()).collect();
-
-        // Why each newer version was passed over.
         let mut skipped: Vec<String> = Vec::new();
         let note = |skipped: &[String]| {
             return (!skipped.is_empty()).then(|| {
@@ -234,7 +198,6 @@ impl Content {
             })();
             let version = match loaded {
                 Ok(v) => Arc::new(v),
-                // The store answered; the content itself is broken.
                 Err(e) => {
                     skipped.push(format!("{e:#}"));
                     continue;

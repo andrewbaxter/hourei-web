@@ -1,8 +1,3 @@
-//! Tests that need no Google account: the graph's shape and ordering with mock
-//! resources, the sanitized-state round trip, the GCS store against
-//! fake-gcs-server, and the image push against a local registry. The latter two
-//! skip (loudly) when the servers are not on PATH; `nix-build -A checks` provides
-//! them.
 use {
     adastra::{
         ChangePolicy,
@@ -53,8 +48,6 @@ fn cfg(archive: &str) -> Config {
     };
 }
 
-/// Records creates and deletes; outputs are the inputs plus whatever the real
-/// resource would compute, so references resolve.
 struct Mock {
     log: Arc<Mutex<Vec<String>>>,
     extra: BTreeMap<&'static str, Json>,
@@ -145,8 +138,6 @@ async fn apis_repository_image_service_in_order_and_torn_down_in_reverse() {
     let iam_api = at(graph::id::apis().child("iam.googleapis.com"));
     assert!(iam_api < at(graph::id::run_account()));
     assert!(at(graph::id::run_account()) < at(graph::id::service()));
-
-    // the content bucket, readable by the service before the service starts
     let storage_api = at(graph::id::apis().child("storage.googleapis.com"));
     assert!(storage_api < at(graph::id::content()));
     let reader = at(graph::id::content().child("reader"));
@@ -228,8 +219,6 @@ async fn sanitized_state_diffs_clean_and_shows_image_replacement() {
     result.unwrap();
     let clean = adastra::sanitize::sanitize(&state, &registry).unwrap();
     assert!(clean.is_sanitized());
-
-    // Round trip through JSON, as the committed file does.
     let text = serde_json::to_string_pretty(&clean.to_json()).unwrap();
     let reloaded = State::from_json(serde_json::from_str(&text).unwrap()).unwrap();
     let same = adastra::diff_with(&graph, &reloaded, &registry, &quiet()).await.unwrap();
@@ -263,8 +252,6 @@ fn built(image: char, checks: char) -> Config {
     };
 }
 
-/// The checks build before the image is pushed, and each rebuilds only when its
-/// own derivation changes: a test-only change deploys nothing.
 #[tokio::test]
 async fn checks_build_before_the_push_and_only_when_changed() {
     let graph = graph::graph(&built('a', 'c'));
@@ -295,8 +282,6 @@ async fn checks_build_before_the_push_and_only_when_changed() {
     assert!(new_image.contains(&graph::id::service().to_string()), "{new_image}");
 }
 
-/// The real resource in a dry run (`diff`) builds nothing but still knows the
-/// output path, so the image tag shows in the diff.
 #[tokio::test]
 async fn nix_build_is_not_run_by_a_dry_run() {
     let mut graph = Graph::new();
@@ -408,14 +393,10 @@ async fn gcs_store_locks_revisions_and_conflicts() {
     let (loaded, rev_loaded) = store.load().await.unwrap();
     assert_eq!(loaded.next_instance, state.next_instance);
     assert_eq!(rev_loaded, rev1);
-
-    // Saving on top of a stale revision is refused.
     let stale = store.save(&state, &rev).await.unwrap_err();
     assert!(matches!(stale, StoreError::Conflict), "{stale}");
     let rev2 = store.save(&state, &rev1).await.unwrap();
     assert_ne!(rev2, rev1);
-
-    // The sanitized copy is another state object beside it.
     assert_eq!(crate::gcs::sanitized_key("horei/state"), "horei/state.sanitized");
     let copy = bucket.store("horei/state.sanitized").unwrap();
     let (_, none) = copy.load().await.unwrap();
@@ -423,8 +404,6 @@ async fn gcs_store_locks_revisions_and_conflicts() {
     assert_eq!(bucket.describe("horei/state.sanitized"), "gs://state-bucket/horei/state.sanitized.json");
 }
 
-/// Pushes the real nix-built image (`HOREI_TEST_IMAGE`) into a throwaway local
-/// registry through the resource, then drops it from the graph.
 #[tokio::test]
 async fn pushed_image_round_trips_through_a_local_registry() {
     let Some(archive) = std::env::var("HOREI_TEST_IMAGE").ok().filter(|v| !v.is_empty()) else {
@@ -477,17 +456,12 @@ async fn pushed_image_round_trips_through_a_local_registry() {
             .await
             .unwrap();
     assert_eq!(tags["tags"], json!([crate::image::tag_for(&archive)]));
-
-    // Nothing to do when nothing changed; refresh sees it alive.
     let (state, result) = adastra::apply_with(&graph, state, &registry, &quiet()).await.into_parts();
     let report = result.unwrap();
     assert_eq!((report.created, report.deleted, report.updated), (0, 0, 0));
     let (state, result) = adastra::refresh_with(state, &registry, &quiet()).await.into_parts();
     result.unwrap();
     assert!(state.current(&graph::id::image()).is_some());
-
-    // Removing it from the graph forgets it but leaves it pushed: earlier revisions
-    // may still run it, and the registry's cleanup policy prunes.
     let (state, result) = adastra::apply_with(&Graph::new(), state, &registry, &quiet()).await.into_parts();
     result.unwrap();
     assert!(state.nodes.is_empty());

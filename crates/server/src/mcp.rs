@@ -1,10 +1,3 @@
-//! Model Context Protocol service over the corpus, independent of transport.
-//!
-//! Speaks JSON-RPC 2.0 as MCP specifies: `initialize`, `ping`, `tools/list`,
-//! `tools/call`, `resources/list`, `resources/read`; notifications get no reply.
-//! The tools are the same operations the explorer does client-side, plus search
-//! over statute text and declarations, so an assistant can cite provisions and run
-//! rules without reading the Lean itself.
 use {
     anyhow::{
         Context,
@@ -24,20 +17,16 @@ use {
     std::collections::BTreeMap,
 };
 
-/// The corpus as one view has it (or the base), with its statute text.
 pub struct Service {
     export: Export,
     index: Json,
     laws: BTreeMap<String, Json>,
     used_by: BTreeMap<String, Vec<String>>,
-    /// In the base: the other states of the law, by view id.
     pub views: BTreeMap<String, Service>,
-    /// In the base: the export as loaded, which lists the views.
     pub full: Export,
 }
 
 fn today() -> String {
-    // Civil date from days since 1970-01-01 (UTC).
     let days =
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -81,7 +70,6 @@ Unknown means more information is needed: never treat it as false, zero or none.
 known absence of a result (N/A) when the function's legal definition specifies that meaning. Qualify \
 N/A as being under the selected encoded rules, especially when relevant law is not encoded yet.";
 
-/// A file of a content version as text.
 pub fn text<'f>(files: &'f BTreeMap<String, Vec<u8>>, path: &str) -> Result<&'f str> {
     let bytes = files.get(path).with_context(|| format!("{path} is missing"))?;
     return std::str::from_utf8(bytes).with_context(|| format!("{path} is not UTF-8"));
@@ -133,7 +121,6 @@ impl Service {
         });
     }
 
-    /// Handle one JSON-RPC message. `None` means no reply (a notification).
     pub fn handle(&self, msg: &Json) -> Option<Json> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");

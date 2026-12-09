@@ -1,7 +1,3 @@
-//! Generates typed adastra node builders for the Google Terraform provider
-//! resources the deployment uses. The provider binary comes from
-//! `$HOREI_PROVIDERS/google` (nix: `nix-build -A providers`; default.nix sets the
-//! variable for every build) or `deploy/providers/google` for plain cargo.
 use std::path::PathBuf;
 
 fn main() {

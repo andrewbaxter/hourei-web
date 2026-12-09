@@ -1,5 +1,3 @@
-//! The TypeScript declaration generated from build.rs must match the committed
-//! copy that site/style.js and site/style_test.js are written against.
 #[test]
 fn committed_declaration_matches_generated() {
     let generated = include_str!(concat!(env!("OUT_DIR"), "/style_export.d.ts"));

@@ -1,6 +1,3 @@
-//! Interop with `site/style.js`. The generated `style_export` module holds one
-//! Rust function per presentation component; everything else here is the small
-//! amount of DOM plumbing the application needs (events, fetch, storage).
 use {
     std::cell::RefCell,
     wasm_bindgen::{
@@ -52,7 +49,6 @@ pub fn js_get_str(obj: &JsValue, key: &str) -> String {
     return js_get(obj, key).as_string().unwrap_or_else(|| panic!("presentation returned non-string for {key}"));
 }
 
-/// Call `window.horeiPresentation.<name>(args)`.
 pub fn js_present(name: &str, args: &js_sys::Object) -> JsValue {
     let pres = js_get(&window(), "horeiPresentation");
     let f =
@@ -65,21 +61,17 @@ pub fn js_present(name: &str, args: &js_sys::Object) -> JsValue {
 pub type Listener = Closure<dyn FnMut(web_sys::Event)>;
 
 thread_local!{
-    /// Closures attached during the current page; dropped when the page changes.
     pub static PAGE_CLOSURES: RefCell<Vec<Listener>> = const {
         RefCell::new(Vec::new())
     };
     pub static LAST_PAGE_CLOSURES: RefCell<Vec<Listener>> = const {
         RefCell::new(Vec::new())
     };
-
-    /// Closures that live as long as the app.
     pub static APP_CLOSURES: RefCell<Vec<Listener>> = const {
         RefCell::new(Vec::new())
     };
 }
 
-/// Attach a listener whose closure lives until the next page.
 pub fn on(target: &El, event: &str, f: impl FnMut(web_sys::Event) + 'static) {
     let c = Listener::new(f);
     target.add_event_listener_with_callback(event, c.as_ref().unchecked_ref()).expect("listener");
@@ -116,7 +108,6 @@ pub fn set_class(el: &El, class: &str, on: bool) {
     };
 }
 
-/// An error from JS (or our own string errors) as readable text.
 pub fn error_text(e: &JsValue) -> String {
     if let Some(s) = e.as_string() {
         return s;

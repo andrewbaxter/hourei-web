@@ -1,5 +1,3 @@
-//! Static serving: cache policy by path, ETag revalidation, precompressed variants
-//! chosen from Accept-Encoding.
 use {
     http::{
         HeaderMap,

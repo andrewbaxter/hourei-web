@@ -1,9 +1,3 @@
-//! Posting the deployment diff to the pull request, from GitHub Actions.
-//!
-//! One comment per pull request, found by a marker on its first line and edited on
-//! later runs, so the conversation shows the current diff only. Uses the variables
-//! Actions sets (`GITHUB_API_URL`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`) and
-//! the workflow's `GITHUB_TOKEN`.
 use {
     adastra::{
         Action,
@@ -108,7 +102,6 @@ pub(crate) fn render(report: &DiffReport) -> String {
     return out;
 }
 
-/// The comment body for a diff report.
 pub fn body(report: &DiffReport) -> String {
     let at = match std::env::var("GITHUB_SHA") {
         Ok(sha) if !sha.is_empty() => format!(", at `{}`", &sha[..sha.len().min(12)]),

@@ -1,7 +1,3 @@
-//! The server against a bucket (fake-gcs-server, in the dev shell and
-//! default.nix's checks): it shows what hourei publishes, follows new versions,
-//! refuses content it cannot read while keeping what it shows, and does not start
-//! without a readable store.
 use {
     crate::http::ContentFiles,
     horei_site::publish::{
@@ -35,8 +31,6 @@ fn tempdir(name: &str) -> PathBuf {
     return p;
 }
 
-/// A small content version as `horei-site generate` lays it out: the export (with
-/// one view, whose id is Japanese), the indexes and a law.
 fn content_data(out: &Path) {
     let view = "令和六年改正";
     let write = |rel: &str, text: &str| {
@@ -59,8 +53,6 @@ fn content_data(out: &Path) {
     write("law/X1.json", r#"{"law_id": "X1"}"#);
     write(&format!("view/{view}/index.json"), "{}");
     write(&format!("view/{view}/law/X1.json"), r#"{"law_id": "X1"}"#);
-
-    // Large enough to be served compressed.
     write("padding.json", &format!("[{}]", vec![
         "0";
         2000
@@ -71,7 +63,6 @@ struct FakeGcs(std::process::Child);
 
 impl Drop for FakeGcs {
     fn drop(&mut self) {
-        // Best effort: the process may already have exited.
         if let Err(e) = self.0.kill() {
             eprintln!("stopping fake-gcs-server: {e}");
         }
@@ -81,15 +72,12 @@ impl Drop for FakeGcs {
     }
 }
 
-/// fake-gcs-server with one empty bucket, `content`; returns its endpoint.
 fn fake_gcs(root: &Path) -> (FakeGcs, String) {
     let on_path =
         std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).any(|d| d.join("fake-gcs-server").is_file()))
             .unwrap_or(false);
     assert!(on_path, "fake-gcs-server is not on PATH: run the tests in `nix-shell` (default.nix's checks provide it)");
-
-    // A directory per bucket under -data creates it.
     std::fs::create_dir_all(root.join("data/content")).unwrap();
     std::fs::write(root.join("data/content/placeholder"), "").unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -122,18 +110,12 @@ async fn body(r: http::Response<htwrap::htserve::responses::Body>) -> Vec<u8> {
 async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     let root = tempdir("gcs");
     let (_server, endpoint) = fake_gcs(&root);
-
-    // Read by the store when it is created.
     std::env::set_var("HOREI_GCS_ENDPOINT", &endpoint);
     std::env::set_var("GOOGLE_OAUTH_ACCESS_TOKEN", "test");
-
-    // Nothing published: the server starts and says so.
     let content = Content::new(Store::parse("gs://content").unwrap());
     content.start().await.unwrap();
     assert!(content.current().is_none());
     assert!(content.status().error.unwrap().contains("nothing is published"));
-
-    // hourei publishes a version; the server shows it.
     let v1 = root.join("v1");
     content_data(&v1);
     let publisher = Store::parse("gs://content").unwrap();
@@ -145,9 +127,6 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     assert_eq!(status.id.as_deref(), Some(m1.id.as_str()));
     assert_eq!(status.error, None);
     assert_eq!(status.source.as_deref(), Some("commit1"));
-
-    // A second version: the server switches, and keeps the first for pages still
-    // showing it.
     let v2 = root.join("v2");
     content_data(&v2);
     std::fs::write(v2.join("extra.json"), "{}").unwrap();
@@ -157,9 +136,6 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     content.refresh().await;
     assert_eq!(content.current().unwrap().manifest.id, m2.id);
     assert!(content.version(&m1.id).is_some());
-
-    // Files are served from memory, immutable, gzip when accepted; views' Japanese
-    // ids arrive percent-encoded.
     let files = ContentFiles(Arc::new(content));
     let mut accept = HeaderMap::new();
     accept.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
@@ -181,9 +157,6 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     assert_eq!(status["id"], serde_json::json!(m2.id));
     let r = files.respond(&Method::GET, &format!("/{}/missing.json", m2.id), &HeaderMap::new()).await;
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
-
-    // Content in a newer export format than this build: refused with the reason, and
-    // the version being shown stays.
     let after_m2 = |id: &str| Manifest {
         id: id.into(),
         previous: std::iter::once(m2.id.clone()).chain(m2.previous.iter().cloned()).collect(),
@@ -203,8 +176,6 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     assert_eq!(content.current().unwrap().manifest.id, m2.id);
     let error = content.status().error.unwrap();
     assert!(error.contains("export format"), "{error}");
-
-    // A version whose files are broken: refused, the shown one stays.
     let broken = Manifest {
         files: vec!["corpus.json".into()],
         ..after_m2("broken")
@@ -219,10 +190,6 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     assert_eq!(content.current().unwrap().manifest.id, m2.id);
     let error = content.status().error.unwrap();
     assert!(error.contains("index.json is missing"), "{error}");
-
-    // A fresh server (Cloud Run starts instances from nothing) while the latest is in
-    // a newer data format: it shows the newest version it can read, through the
-    // versions' own manifests, and says why.
     let unreadable = Manifest {
         site_version: horei_api::SITE_VERSION + 1,
         ..after_m2("newer-data")
@@ -247,8 +214,6 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     let error = fresh.status().error.unwrap();
     assert!(error.contains("data format"), "{error}");
     assert!(error.contains("newer-data"), "{error}");
-
-    // When no kept version is readable, nothing is shown, and the reasons are.
     let none_readable = Manifest {
         site_version: horei_api::SITE_VERSION + 1,
         previous: vec![],
@@ -265,8 +230,6 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     let error = fresh.status().error.unwrap();
     assert!(error.contains("no published version"), "{error}");
     assert!(error.contains("alone"), "{error}");
-
-    // A store that cannot be read at all stops the server at startup.
     let missing = Content::new(Store::parse("gs://no-such-bucket").unwrap());
     let e = missing.start().await.unwrap_err();
     assert!(format!("{e:#}").contains("no-such-bucket"), "{e:#}");

@@ -1,7 +1,3 @@
-//! Pages of the explorer. Data comes from the content version the server shows
-//! (`content/latest.json`, then `content/<id>/`, written by hourei's
-//! `horei-site`), evaluation runs in-process through `horei-eval`, and every
-//! visual element is a presentation component from `site/style.js`.
 use {
     crate::js::{
         El,
@@ -35,7 +31,6 @@ use {
     },
 };
 
-// ---- strings --------------------------------------------------------------------
 fn t(key: &str) -> String {
     let en = js::locale_en();
     let s = match key {
@@ -738,36 +733,26 @@ fn kind_label(kind: &str) -> String {
     }.to_string();
 }
 
-// ---- data ---------------------------------------------------------------------------
-/// Everything fetched once: the export with every view, and the base index.
 struct Root {
     index: Json,
     export: Export,
-    /// View id ("" for the base) ↦ its data, built when first shown.
     views: RefCell<BTreeMap<String, Rc<Data>>>,
 }
 
-/// The corpus as one view has it. Every page reads this; which view it is was
-/// decided by the route.
 struct Data {
     index: Json,
     export: Export,
     by_name: BTreeMap<String, usize>,
     short_names: BTreeMap<String, Vec<String>>,
     used_by: BTreeMap<String, Vec<String>>,
-    /// (term source, declaration), longest first.
     terms: Vec<(String, String)>,
     laws: RefCell<BTreeMap<String, Rc<Json>>>,
-    /// Where this view's index and statute files are, within the content version: ""
-    /// for the base, "view/`<id>`/" for a view.
     dir: String,
     view: Option<horei_api::View>,
-    /// Declarations whose text is not the base's, and ones the base lacks.
     amended: BTreeSet<String>,
     added: BTreeSet<String>,
 }
 
-/// Which state of the law the address asks for.
 #[derive(Clone, Default, PartialEq)]
 struct Choice {
     at: Option<String>,
@@ -797,8 +782,6 @@ thread_local!{
     static DATA: RefCell<Option<Rc<Data>>> = const {
         RefCell::new(None)
     };
-
-    /// The current choice as a query string, carried by every link.
     static QUERY: RefCell<String> = const {
         RefCell::new(String::new())
     };
@@ -849,8 +832,6 @@ fn short(name: &str) -> &str {
     return name.rsplit('.').next().unwrap_or(name);
 }
 
-/// A link inside the app. Every link carries the current choice of view, so
-/// following one stays in the law being read.
 fn page_href(path: &str) -> String {
     format!("#/{path}{}", QUERY.with(|q| q.borrow().clone()))
 }
@@ -880,9 +861,7 @@ fn term_text(d: &horei_api::DeclExport) -> Option<String> {
     return Some(term.source.clone());
 }
 
-// ---- helpers over components -----------------------------------------------------
 fn text(s: &str) -> El {
-    // A span so everything the app passes around is an Element.
     return leaf_text(LeafTextArgs { text: s.to_string() }).root;
 }
 
@@ -921,7 +900,6 @@ fn section(title: &str, body: El) -> El {
     }).root;
 }
 
-/// Lean source with «name» tokens linked where they resolve to one declaration.
 fn link_lean(d: &Data, src: &str, self_name: &str) -> Vec<El> {
     let mut out = Vec::new();
     let mut rest = src;
@@ -966,7 +944,6 @@ fn provision_link(p: &horei_api::Provision) -> El {
         p.instrument.title.clone()
     };
     if !data().has_snapshot(&p.instrument.law_id) {
-        // No snapshot to show the element in: point at e-Gov and say so.
         return inline(
             vec![
                 link(&format!("{title} {path}"), &egov_href(&p.instrument.law_id)),
@@ -978,9 +955,6 @@ fn provision_link(p: &horei_api::Provision) -> El {
     return link(&format!("{title} {path}"), &law_href(&p.instrument.law_id, Some(&path)));
 }
 
-/// A term, shown the same way wherever it appears: the source term linked to the
-/// declaration that carries it, its translation, status and citation, and for a
-/// term nothing encoded decides, who does and why it is asked directly.
 fn term_card(decl: &str, term: &horei_api::Term, provision: Option<&horei_api::Provision>, explain: bool) -> El {
     let key: &'static str = match term.status {
         TermStatus::Defined => "defined",
@@ -1011,7 +985,6 @@ fn term_card(decl: &str, term: &horei_api::Term, provision: Option<&horei_api::P
     }).root;
 }
 
-// ---- routing --------------------------------------------------------------------------
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     std::panic::set_hook(Box::new(|info| {
@@ -1033,9 +1006,6 @@ pub fn start() {
                     ),
                 );
             };
-
-            // The server shows only versions it reads; a page older than the server (cached
-            // across a deploy) may not.
             if let Some(v) = status.ir_version.filter(|v| *v > horei_api::IR_VERSION) {
                 return Err(
                     JsValue::from_str(
@@ -1120,7 +1090,6 @@ pub fn start() {
     });
 }
 
-/// What the server says about the content (`content/latest.json`).
 #[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ContentStatus {
@@ -1131,15 +1100,11 @@ struct ContentStatus {
 }
 
 thread_local!{
-    /// The content version this page shows, and the server's status when it was last
-    /// asked.
     static CONTENT: RefCell<Option<(String, ContentStatus)>> = const {
         RefCell::new(None)
     };
 }
 
-/// A file of the content version shown. Versions never change, so the browser
-/// caches them; the page keeps using its version until reloaded.
 fn content_url(rel: &str) -> String {
     let id = CONTENT.with(|c| c.borrow().as_ref().map(|(id, _)| id.clone())).expect("content loaded");
     format!("content/{id}/{rel}")
@@ -1200,9 +1165,7 @@ fn build(export: Export, index: Json, dir: String) -> Data {
     };
 }
 
-/// What the choice in the address comes to.
 enum Shown {
-    /// A view, or the base when `None`.
     View(Option<String>),
     Conflict(horei_api::Conflict),
     NotBuilt,
@@ -1214,9 +1177,6 @@ fn go(path: &str, choice: &Choice) {
 
 async fn route() {
     {
-        // The previous page's closures outlive it by one page: a control that navigates
-        // is still running its handler, and may get one more event (a date input reports
-        // a change as it is removed).
         let old = js::PAGE_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
         js::LAST_PAGE_CLOSURES.with(|c| *c.borrow_mut() = old);
     }
@@ -1259,8 +1219,6 @@ async fn route() {
         let date = choice.at.clone().unwrap_or_else(today);
         break 'resolve Shown::View(export.in_force(&date).map(|v| v.id.clone()));
     };
-
-    // Bills that cannot be shown together leave enacted law on the page.
     let view = match &shown {
         Shown::View(v) => v.clone(),
         _ => root.export.in_force("9999-12-31").map(|v| v.id.clone()),
@@ -1533,8 +1491,6 @@ async fn route() {
                 }
                 if !v.failed.is_empty() {
                     out.push(note(&format!("{} ({})", t("brokenTests"), v.failed.len())));
-
-                    // Only the tests that fail in themselves; the rest fail for using one of these.
                     for f in v.failed.iter().filter(|f| !f.reason.ends_with("which does not hold under this view")) {
                         let first = f.source.lines().next().unwrap_or("");
                         let why = f.reason.lines().take(3).collect::<Vec<_>>().join(" ");
@@ -1567,15 +1523,10 @@ async fn route() {
                                 break 'view_article note(&format!("{}: {path}", t("notFound")));
                             };
 
-                            /// `inherited`: declarations of the nearest cited ancestor, shown for covered
-                            /// elements.
                             fn render(d: &Rc<Data>, law_id: &str, n: &Json, inherited: &[String]) -> El {
                                 let path = n.get("path").and_then(|p| p.as_str()).map(str::to_string);
                                 let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
                                 let own = own_decls(n);
-
-                                // What the button reveals: own declarations, else the ancestor's, else the
-                                // descendants'.
                                 let decls: Vec<String> = if !own.is_empty() {
                                     own.clone()
                                 } else if status == "covered" {
@@ -1733,8 +1684,6 @@ async fn route() {
 
                         fn build(law_id: &str, n: &Json) -> El {
                             let label = node_label(n);
-
-                            // Articles and appendices (別表, 様式, …) are the entries.
                             let tag = n.get("tag").and_then(|x| x.as_str()).unwrap_or("");
                             if tag == "Article" || tag.starts_with("Appdx") {
                                 let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("none");
@@ -1888,8 +1837,6 @@ async fn route() {
                     labels: labels,
                     values: values,
                 }).root];
-
-                // the title is code; replace the empty h1's text
                 if let Some(h1) = out[0].query_selector("h1").ok().flatten() {
                     h1.append_child(&code(name)).unwrap();
                 }
@@ -1978,8 +1925,6 @@ async fn route() {
                                 .map(|_| ())
                                 .unwrap(),
                             Ok(ev) => {
-                                // Ask what can be asked now; keep what was answered in view; leave the rest out
-                                // until it is its turn.
                                 let next: Vec<String> = ev.next.iter().map(ToString::to_string).collect();
                                 let show_all = asked.show_all.get();
                                 let touched = asked.touched.borrow();
@@ -2195,8 +2140,6 @@ async fn route() {
         },
         Some("ai") => {
             crumbs.push(link(&t("ai"), &page_href("ai")));
-
-            // The assistant's tools search statute text, so have every law in memory.
             let mut failed = Vec::new();
             for i in d.instruments() {
                 if let Some(id) = i.get("law_id").and_then(|x| x.as_str()) {
@@ -2247,7 +2190,6 @@ fn note_inline(s: &str) -> El {
     }).root;
 }
 
-// ---- statute --------------------------------------------------------------------------------
 fn node_label(n: &Json) -> String {
     return ["title", "caption"]
         .iter()
@@ -2280,7 +2222,6 @@ fn descendant_decls(n: &Json, out: &mut Vec<String>) {
     }
 }
 
-// ---- forms -------------------------------------------------------------------------------------
 type Setter = Rc<dyn Fn(Option<Value>)>;
 type Redraw = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
@@ -2288,7 +2229,6 @@ struct FormState {
     inputs: RefCell<BTreeMap<String, Value>>,
 }
 
-/// Which inputs the person has answered, and whether everything is shown.
 #[derive(Default)]
 struct Asked {
     touched: RefCell<BTreeSet<String>>,
@@ -2334,11 +2274,7 @@ fn select(values: &[(&str, String)], unknown: bool, on_change: impl Fn(String) +
     return sel;
 }
 
-/// One input, with `set(Some(value))` on change and `set(None)` for unknown.
 fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set: Setter) -> El {
-    // An answer (or its withdrawal) at this input keeps the input in view. Records
-    // announce themselves while the form is being built; that is not an answer, and
-    // only inputs with a control of their own count.
     let set: Setter = if matches!(f.kind, FieldKind::Record { .. }) {
         set
     } else {
@@ -2628,8 +2564,6 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
                 });
                 kids.push(render_field(d, asked, sub, &format!("{path}.{}", sub.name), set_sub));
             }
-
-            // a record is always "present"; announce it so unknown fields get paths
             emit();
             return cont_fieldset(ContFieldsetArgs {
                 legend: f.name.clone(),
@@ -2640,9 +2574,6 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
             }).root;
         },
     };
-
-    // Where the question comes from: the structure that declares the input and the
-    // provision that structure cites.
     let source = f.fact.as_ref().map(|fact| {
         let mut parts =
             vec![
@@ -2660,7 +2591,6 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
         name: f.name.clone(),
         doc: f.doc.clone(),
         terms: f.terms.iter().enumerate().map(|(i, ft)| {
-            // Say what a status means once per input, on its last card.
             let last = !f.terms[i + 1..].iter().any(|later| later.term.status == ft.term.status);
             return term_card(&ft.decl, &ft.term, ft.provision.as_ref(), last);
         }).collect(),
@@ -2670,7 +2600,6 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
     }).root;
 }
 
-// ---- assistant --------------------------------------------------------------------------------------
 fn view_ai(d: &Rc<Data>) -> El {
     let key = input_text(InputTextArgs {
         kind: "password".into(),
@@ -2718,8 +2647,6 @@ fn view_ai(d: &Rc<Data>) -> El {
         send: send.clone(),
         status: status.clone(),
     }).root;
-
-    // Hand the UI and the tools to ai.js, which owns the SDK call.
     let laws_titles: Vec<String> = d.instruments().iter().map(|i| {
         format!(
             "{} (law_id {}, revision {})",

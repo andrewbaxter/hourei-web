@@ -1,14 +1,3 @@
-//! The deployment graph: one Cloud Run service running `horei-server` with the
-//! static explorer and the MCP endpoint, public, in one region, and the private
-//! bucket the corpus content is published to (by hourei's CI) and read from (by
-//! the service, which follows its `latest.json`).
-//!
-//! The service is public through `invoker_iam_disabled` rather than an `allUsers`
-//! IAM binding: it is one resource fewer, and organizations with domain-restricted
-//! sharing reject `allUsers` in policies.
-//!
-//! Node IDs are fixed UUIDs (adastra's recommendation): renaming a descriptor
-//! never replaces a resource.
 use {
     adastra::{
         EventRef,
@@ -27,50 +16,29 @@ use {
     },
 };
 
-/// Everything the graph depends on that is not code: where to deploy and which
-/// image to run.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub project: String,
     pub region: String,
-    /// Cloud Run service name, also the Artifact Registry repository name.
     pub name: String,
     pub image: ImageSource,
-    /// Upper bound on running instances, so a traffic spike or abuse cannot run up the
-    /// bill; the service still scales to zero when idle.
     pub max_instances: u32,
-    /// Serve the service on a custom domain too.
     pub domain: Option<Domain>,
-    /// Built (the checks of default.nix) before the image is pushed, so nothing is
-    /// deployed from a tree whose tests fail.
     pub checks: Option<Derivation>,
-    /// The bucket hourei's CI publishes the corpus content to. The service reads it
-    /// (and only it); publishing needs write access, which the CI account has as a
-    /// project owner.
     pub content_bucket: String,
 }
 
-/// A custom domain served by a Cloud Run domain mapping. The domain is the apex of
-/// its own Cloud DNS zone (delegated from the parent), possibly in another
-/// project, where the deploying account can edit records.
 #[derive(Clone, Debug)]
 pub struct Domain {
-    /// `hourei.isandrew.com`, no trailing dot.
     pub name: String,
-    /// Cloud DNS managed zone name.
     pub zone: String,
     pub zone_project: String,
 }
 
 #[derive(Clone, Debug)]
 pub enum ImageSource {
-    /// A docker archive to build and push into the project's Artifact Registry (from
-    /// instantiating `image` in default.nix).
     Build(Derivation),
-    /// A docker archive that already exists, to push.
     Archive(String),
-    /// An image reference that already exists somewhere Cloud Run can pull from
-    /// (testing without a registry).
     Reference(String),
 }
 
@@ -110,8 +78,6 @@ pub mod id {
     }
 }
 
-/// The runtime account's email; the service names it as a string, so the graph
-/// orders the service after the account explicitly.
 pub fn run_account_email(cfg: &Config) -> String {
     format!("{}-run@{}.iam.gserviceaccount.com", cfg.name, cfg.project)
 }
@@ -122,8 +88,6 @@ pub fn graph(cfg: &Config) -> Graph {
             .build()
             .set_project(cfg.project.as_str())
             .set_region(cfg.region.as_str())
-            // Site Verification needs its own scope (for credentials the provider mints
-            // itself; a given access token carries whatever it was issued with).
             .set_scopes(
                 Field::list(
                     [
@@ -141,10 +105,7 @@ pub fn graph(cfg: &Config) -> Graph {
             descriptor: format!("{service} API"),
             provider: provider.clone(),
             service: service.into(),
-        }.build().set_project(cfg.project.as_str())
-            // Other things in the project may use the API; destroying this deployment must
-            // not switch it off.
-            .set_disable_on_destroy(false).add(&mut graph);
+        }.build().set_project(cfg.project.as_str()).set_disable_on_destroy(false).add(&mut graph);
     };
     let run_api = api("run.googleapis.com");
     let iam_api = api("iam.googleapis.com");
@@ -166,56 +127,52 @@ pub fn graph(cfg: &Config) -> Graph {
                     out: c.out.as_str().into(),
                 }.build().add(&mut graph);
             });
-            let repository = BuildGoogleArtifactRegistryRepository {
-                id: id::repository(),
-                descriptor: "container repository".into(),
-                provider: provider.clone(),
-                format: "DOCKER".into(),
-                repository_id: cfg.name.as_str().into(),
-            }
-                .build()
-                .set_project(cfg.project.as_str())
-                .set_location(cfg.region.as_str())
-                // Replaced images are not deleted by the graph (see `image.rs`); the registry
-                // prunes them, keeping the newest few so earlier Cloud Run revisions stay
-                // runnable for rollback.
-                .set_cleanup_policies(
-                    Field::list(
-                        [
-                            BuildGoogleArtifactRegistryRepositoryInputsCleanupPolicies { id: "keep-recent".into() }
-                                .build()
-                                .set_action("KEEP")
-                                .set_most_recent_versions(
-                                    Field::list(
-                                        [
-                                            BuildGoogleArtifactRegistryRepositoryInputsCleanupPoliciesMostRecentVersions {}
-                                                .build()
-                                                .set_keep_count(10_f64),
-                                        ],
+            let repository =
+                BuildGoogleArtifactRegistryRepository {
+                    id: id::repository(),
+                    descriptor: "container repository".into(),
+                    provider: provider.clone(),
+                    format: "DOCKER".into(),
+                    repository_id: cfg.name.as_str().into(),
+                }
+                    .build()
+                    .set_project(cfg.project.as_str())
+                    .set_location(cfg.region.as_str())
+                    .set_cleanup_policies(
+                        Field::list(
+                            [
+                                BuildGoogleArtifactRegistryRepositoryInputsCleanupPolicies { id: "keep-recent".into() }
+                                    .build()
+                                    .set_action("KEEP")
+                                    .set_most_recent_versions(
+                                        Field::list(
+                                            [
+                                                BuildGoogleArtifactRegistryRepositoryInputsCleanupPoliciesMostRecentVersions {}
+                                                    .build()
+                                                    .set_keep_count(10_f64),
+                                            ],
+                                        ),
                                     ),
-                                ),
-                            BuildGoogleArtifactRegistryRepositoryInputsCleanupPolicies { id: "delete-old".into() }
-                                .build()
-                                .set_action("DELETE")
-                                .set_condition(
-                                    Field::list(
-                                        [
-                                            BuildGoogleArtifactRegistryRepositoryInputsCleanupPoliciesCondition {}
-                                                .build()
-                                                .set_tag_state("ANY")
-                                                .set_older_than("86400s"),
-                                        ],
+                                BuildGoogleArtifactRegistryRepositoryInputsCleanupPolicies { id: "delete-old".into() }
+                                    .build()
+                                    .set_action("DELETE")
+                                    .set_condition(
+                                        Field::list(
+                                            [
+                                                BuildGoogleArtifactRegistryRepositoryInputsCleanupPoliciesCondition {}
+                                                    .build()
+                                                    .set_tag_state("ANY")
+                                                    .set_older_than("86400s"),
+                                            ],
+                                        ),
                                     ),
-                                ),
-                        ],
-                    ),
-                )
-                .set_cleanup_policy_dry_run(false)
-                .after(EventRef::Node(registry_api.base().node.clone()))
-                // The image names the repository by a string, not a reference, so say explicitly
-                // that the repository outlives its images.
-                .delete_after(EventRef::Delete(id::image()))
-                .add(&mut graph);
+                            ],
+                        ),
+                    )
+                    .set_cleanup_policy_dry_run(false)
+                    .after(EventRef::Node(registry_api.base().node.clone()))
+                    .delete_after(EventRef::Delete(id::image()))
+                    .add(&mut graph);
             let mut pushed = BuildPushedImage {
                 id: id::image(),
                 descriptor: "server image".into(),
@@ -232,9 +189,6 @@ pub fn graph(cfg: &Config) -> Graph {
             pushed.add(&mut graph).reference()
         },
     };
-
-    // The service's own identity, holding no roles, so the public service can reach
-    // nothing else in the project.
     let run_account =
         BuildGoogleServiceAccount {
             id: id::run_account(),
@@ -247,11 +201,6 @@ pub fn graph(cfg: &Config) -> Graph {
             .set_display_name("Runs the Cloud Run service")
             .after(EventRef::Node(iam_api.base().node.clone()))
             .add(&mut graph);
-
-    // The corpus content: private (the organization forbids public buckets, and the
-    // service is the only reader), uniform access. Its versions are generated from
-    // hourei and republished on every change, so destroying the deployment may delete
-    // them.
     let content =
         BuildGoogleStorageBucket {
             id: id::content(),
@@ -275,68 +224,68 @@ pub fn graph(cfg: &Config) -> Graph {
         role: "roles/storage.objectViewer".into(),
         member: format!("serviceAccount:{}", run_account_email(cfg)).as_str().into(),
     }.build().after(EventRef::Node(run_account.base().node.clone())).add(&mut graph);
-    let service = BuildGoogleCloudRunV2Service {
-        id: id::service(),
-        descriptor: "Cloud Run service".into(),
-        provider: provider.clone(),
-        location: cfg.region.as_str().into(),
-        name: cfg.name.as_str().into(),
-        template: Field::list(
-            [
-                BuildGoogleCloudRunV2ServiceInputsTemplate {}
-                    .build()
-                    .set_service_account(run_account_email(cfg).as_str())
-                    .set_scaling(
-                        Field::list(
-                            [
-                                BuildGoogleCloudRunV2ServiceInputsTemplateScaling {}
-                                    .build()
-                                    .set_min_instance_count(0.0)
-                                    .set_max_instance_count(cfg.max_instances as f64),
-                            ],
-                        ),
-                    )
-                    .set_containers(
-                        Field::list(
-                            [
-                                BuildGoogleCloudRunV2ServiceInputsTemplateContainers { image: image }
-                                    .build()
-                                    .set_env(
-                                        Field::list(
-                                            [
-                                                BuildGoogleCloudRunV2ServiceInputsTemplateContainersEnv {
-                                                    name: "HOREI_CONTENT".into(),
-                                                }
-                                                    .build()
-                                                    .set_value(format!("gs://{}", cfg.content_bucket).as_str()),
-                                            ],
+    let service =
+        BuildGoogleCloudRunV2Service {
+            id: id::service(),
+            descriptor: "Cloud Run service".into(),
+            provider: provider.clone(),
+            location: cfg.region.as_str().into(),
+            name: cfg.name.as_str().into(),
+            template: Field::list(
+                [
+                    BuildGoogleCloudRunV2ServiceInputsTemplate {}
+                        .build()
+                        .set_service_account(run_account_email(cfg).as_str())
+                        .set_scaling(
+                            Field::list(
+                                [
+                                    BuildGoogleCloudRunV2ServiceInputsTemplateScaling {}
+                                        .build()
+                                        .set_min_instance_count(0.0)
+                                        .set_max_instance_count(cfg.max_instances as f64),
+                                ],
+                            ),
+                        )
+                        .set_containers(
+                            Field::list(
+                                [
+                                    BuildGoogleCloudRunV2ServiceInputsTemplateContainers { image: image }
+                                        .build()
+                                        .set_env(
+                                            Field::list(
+                                                [
+                                                    BuildGoogleCloudRunV2ServiceInputsTemplateContainersEnv {
+                                                        name: "HOREI_CONTENT".into(),
+                                                    }
+                                                        .build()
+                                                        .set_value(format!("gs://{}", cfg.content_bucket).as_str()),
+                                                ],
+                                            ),
+                                        )
+                                        .set_ports(
+                                            Field::list(
+                                                [
+                                                    BuildGoogleCloudRunV2ServiceInputsTemplateContainersPorts {}
+                                                        .build()
+                                                        .set_container_port(8080.0),
+                                                ],
+                                            ),
                                         ),
-                                    )
-                                    .set_ports(
-                                        Field::list(
-                                            [
-                                                BuildGoogleCloudRunV2ServiceInputsTemplateContainersPorts {}
-                                                    .build()
-                                                    .set_container_port(8080.0),
-                                            ],
-                                        ),
-                                    ),
-                            ],
+                                ],
+                            ),
                         ),
-                    ),
-            ],
-        ),
-    }
-        .build()
-        .set_project(cfg.project.as_str())
-        .set_ingress("INGRESS_TRAFFIC_ALL")
-        .set_invoker_iam_disabled(true)
-        .set_deletion_protection(false)
-        .after(EventRef::Node(run_api.base().node.clone()))
-        .after(EventRef::Node(run_account.base().node.clone()))
-        // The server reads the bucket at startup and fails without access.
-        .after(EventRef::Node(content_reader.base().node.clone()))
-        .add(&mut graph);
+                ],
+            ),
+        }
+            .build()
+            .set_project(cfg.project.as_str())
+            .set_ingress("INGRESS_TRAFFIC_ALL")
+            .set_invoker_iam_disabled(true)
+            .set_deletion_protection(false)
+            .after(EventRef::Node(run_api.base().node.clone()))
+            .after(EventRef::Node(run_account.base().node.clone()))
+            .after(EventRef::Node(content_reader.base().node.clone()))
+            .add(&mut graph);
     if let Some(d) = &cfg.domain {
         let fqdn = format!("{}.", d.name);
         let record =
@@ -354,8 +303,6 @@ pub fn graph(cfg: &Config) -> Graph {
                 }
                 return r.add(graph);
             };
-
-        // Prove ownership: Cloud Run maps only domains the caller has verified.
         let token = BuildDataGoogleSiteVerificationToken {
             id: id::domain().child("verification-token"),
             descriptor: format!("{} verification token", d.name),
@@ -364,14 +311,14 @@ pub fn graph(cfg: &Config) -> Graph {
             type_: "INET_DOMAIN".into(),
             verification_method: "DNS_TXT".into(),
         }.build().add(&mut graph);
-        let txt = record(
-            &mut graph,
-            "txt",
-            "TXT",
-            Field::list([token.token().required()]),
-            // Verification depends on the record; remove it only afterwards.
-            Some(id::domain().child("verification")),
-        );
+        let txt =
+            record(
+                &mut graph,
+                "txt",
+                "TXT",
+                Field::list([token.token().required()]),
+                Some(id::domain().child("verification")),
+            );
         let verified =
             BuildGoogleSiteVerificationWebResource {
                 id: id::domain().child("verification"),
@@ -384,7 +331,6 @@ pub fn graph(cfg: &Config) -> Graph {
                 verification_method: "DNS_TXT".into(),
             }
                 .build()
-                // Verify once the record exists; keep ownership until the mapping is gone.
                 .after(EventRef::Node(txt.base().node.clone()))
                 .delete_after(EventRef::Delete(id::domain().child("mapping")))
                 .add(&mut graph);
@@ -398,8 +344,6 @@ pub fn graph(cfg: &Config) -> Graph {
         }
             .build()
             .set_project(cfg.project.as_str())
-            // The schema calls `metadata` optional, but the provider rejects a mapping
-            // without one; the namespace is the project.
             .set_metadata(
                 Field::list(
                     [

@@ -1,6 +1,3 @@
-//! The state bucket. State, lock and the sanitized copy go through adastra's GCS
-//! store (generation-conditional writes, a lock object); this module only names
-//! the objects. `HOREI_GCS_ENDPOINT` points everything at another server (tests).
 use {
     adastra::gcs::{
         GcsAuth,
@@ -28,8 +25,6 @@ impl Bucket {
         };
     }
 
-    /// The store for `key` (`a/b/c`, adastra adds `.json`; a trailing `.json` is
-    /// accepted and dropped).
     pub fn store(&self, key: &str) -> Result<GcsStore> {
         let key = key.strip_suffix(".json").unwrap_or(key);
         return Ok(
@@ -45,7 +40,6 @@ impl Bucket {
     }
 }
 
-/// Where the sanitized copy of `key` goes: `<key>.sanitized`.
 pub fn sanitized_key(key: &str) -> String {
     format!("{}.sanitized", key.strip_suffix(".json").unwrap_or(key))
 }
