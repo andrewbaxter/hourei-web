@@ -44,25 +44,54 @@ use {
 
 exterra_adastra::import!(pub google);
 
+/// Deploy the Horei explorer and MCP server to Cloud Run
 //# genemichaels-norm-skip
 #[derive(Aargvark)]
 struct Args {
+    /// GCP project to deploy into. [env: HOREI_GCP_PROJECT] [required]
     project: Option<String>,
+    /// Cloud Run region. [env: HOREI_GCP_REGION] [default: asia-northeast1]
     region: Option<String>,
+    /// Most Cloud Run instances to run at once (cost cap; idle is zero). [env:
+    /// HOREI_MAX_INSTANCES] [default: 3]
     max_instances: Option<u32>,
+    /// Also serve on this domain (the apex of its own Cloud DNS zone). [env:
+    /// HOREI_DOMAIN]
     domain: Option<String>,
+    /// Cloud DNS managed zone holding `--domain`. [env: HOREI_DNS_ZONE]
     dns_zone: Option<String>,
+    /// Project of `--dns-zone`. [env: HOREI_DNS_PROJECT]
     dns_project: Option<String>,
+    /// Service name (also the Artifact Registry repository). [env: HOREI_SERVICE]
+    /// [default: horei]
     name: Option<String>,
+    /// Bucket hourei's CI publishes the corpus content to; default
+    /// `<project>-content`. [env: HOREI_CONTENT_BUCKET]
     content_bucket: Option<String>,
+    /// Nix file (or directory with `default.nix`) whose `image` is deployed and whose
+    /// `checks` must build first. Instantiated, then built by the graph only when it
+    /// changed. [env: HOREI_NIX] [default: .]
     nix: Option<String>,
+    /// Deploy without building the checks first.
     skip_checks: Option<()>,
+    /// Push this docker archive instead of building the image. [env: HOREI_IMAGE]
     image: Option<PathBuf>,
+    /// Run an existing public image instead of pushing one (testing). [env:
+    /// HOREI_IMAGE_REF]
     image_ref: Option<String>,
+    /// Directory holding the Terraform provider binaries (`google`). [env:
+    /// HOREI_PROVIDERS] [default: the providers this program was built with]
     providers: Option<PathBuf>,
+    /// GCS bucket holding the state; default `<project>-tfstate`. It must exist
+    /// (production shares one bucket across projects). [env: HOREI_STATE_BUCKET]
     state_bucket: Option<String>,
+    /// Object name of the state within the bucket (`.json` is added). [env:
+    /// HOREI_STATE_KEY] [default: horei/state]
     state_key: Option<String>,
+    /// Keep the state in a local file instead of a bucket (testing). [env:
+    /// HOREI_STATE_FILE]
     state_file: Option<PathBuf>,
+    /// Also write the sanitized state to this file after a run. [env: HOREI_SANITIZED]
     sanitized: Option<PathBuf>,
     cmd: Cmd,
 }
@@ -71,16 +100,27 @@ struct Args {
 #[derive(Aargvark)]
 #[vark(break_help)]
 enum Cmd {
+    /// Create or update everything so it matches the graph.
     Apply,
+    /// Delete everything the state knows about.
     Destroy,
+    /// Show what `apply` would do, without changing anything.
     Diff {
+        /// Diff against a (sanitized) state file instead of the store; a missing file
+        /// means an empty state.
         against: Option<PathBuf>,
+        /// Diff against the sanitized state in the bucket instead of the real state.
         against_sanitized: Option<()>,
+        /// Post the diff to the pull request (GitHub Actions only).
         comment: Option<()>,
     },
+    /// Re-read every resource and record drift in the state.
     Refresh,
+    /// Remove a stale lock left by a crashed run.
     Unlock,
+    /// Write the sanitized state from the store without running anything.
     Sanitize,
+    /// Print the service URL from the state.
     Url,
 }
 

@@ -33,9 +33,12 @@ use {
     },
 };
 
+/// Tools over the Lean corpus export (corpus.json)
 //# genemichaels-norm-skip
 #[derive(Aargvark)]
 struct Args {
+    /// Path to corpus.json written by `#export_corpus`. [env: HOREI_CORPUS] [default:
+    /// laws/lean/.lake/build/corpus.json]
     corpus: Option<PathBuf>,
     cmd: Cmd,
 }
@@ -44,13 +47,19 @@ struct Args {
 #[derive(Aargvark)]
 #[vark(break_help)]
 enum Cmd {
+    /// Run every `#vector` through the interpreter and compare with Lean.
     CheckVectors,
+    /// List declarations with their citation and whether they have executable IR.
     List,
+    /// Print the input schema (form) of a rule as JSON.
     Form {
         rule: String,
     },
+    /// Evaluate a rule. Inputs are a JSON object keyed by parameter name whose values
+    /// use the `Value` wire format; omitted parameters are unknown.
     Eval {
         rule: String,
+        /// Path to a JSON file of inputs, or `-` for stdin. Omit for all-unknown.
         inputs: Inputs,
     },
 }

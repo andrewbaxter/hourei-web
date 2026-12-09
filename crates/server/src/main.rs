@@ -24,9 +24,13 @@ use {
     },
 };
 
+/// MCP server and static host for the Horei corpus
 //# genemichaels-norm-skip
 #[derive(Aargvark)]
 struct Args {
+    /// Where the corpus content is published: `gs://<bucket>` (hourei's CI publishes
+    /// there) or a directory `horei-site publish --to` wrote. [env: HOREI_CONTENT]
+    /// [required]
     content: Option<String>,
     cmd: Cmd,
 }
@@ -35,11 +39,17 @@ struct Args {
 #[derive(Aargvark)]
 #[vark(break_help)]
 enum Cmd {
+    /// MCP over stdio (one JSON-RPC message per line), for local clients.
     McpStdio,
+    /// HTTP: MCP at /mcp (streamable HTTP, stateless) and, if --static is given, the
+    /// explorer's files everywhere else.
     Serve {
+        /// [default: 127.0.0.1:8080]
         listen: Option<String>,
+        /// Directory with index.html, app.js and pkg/ (the `site` package).
         #[vark(flag = "--static")]
         static_dir: Option<PathBuf>,
+        /// How often to look for a newly published version. [default: 60]
         refresh_seconds: Option<u64>,
     },
 }
