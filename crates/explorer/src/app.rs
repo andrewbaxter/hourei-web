@@ -775,24 +775,6 @@ struct Choice {
 }
 
 impl Choice {
-    fn parse(query: &str) -> Choice {
-        let mut c = Choice::default();
-        for pair in query.split('&') {
-            let Some((k, v)) = pair.split_once('=') else {
-                continue;
-            };
-            let v = js_sys::decode_uri_component(v).map(String::from).unwrap_or_default();
-            match k {
-                "at" if !v.is_empty() => c.at = Some(v),
-                "bills" => {
-                    c.bills = v.split(',').filter(|b| !b.is_empty()).map(String::from).collect()
-                },
-                _ => { },
-            }
-        }
-        return c;
-    }
-
     fn query(&self) -> String {
         let mut parts = Vec::new();
         if !self.bills.is_empty() {
@@ -826,53 +808,12 @@ fn data() -> Rc<Data> {
     return DATA.with(|d| d.borrow().clone()).expect("data loaded");
 }
 
-fn query() -> String {
-    return QUERY.with(|q| q.borrow().clone());
-}
-
 fn today() -> String {
     let d = js_sys::Date::new_0();
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
-impl Root {
-    async fn data(&self, view: Option<&str>) -> Result<Rc<Data>, JsValue> {
-        let key = view.unwrap_or("");
-        if let Some(d) = self.views.borrow().get(key) {
-            return Ok(d.clone());
-        }
-        let d = match view.and_then(|id| self.export.views.iter().find(|v| v.id == id)) {
-            Some(v) => {
-                let dir = format!("view/{}/", js_sys::encode_uri_component(&v.id));
-                let text = js::fetch_text(&content_url(&format!("{dir}index.json"))).await?;
-                let index: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-                let export = self.export.view(&v.id).expect("view exists");
-                let mut d = build(export, index, dir);
-                for decl in &v.decls {
-                    match self.export.decl(&decl.name) {
-                        Some(base) if base.source != decl.source => {
-                            d.amended.insert(decl.name.clone());
-                        },
-                        None => {
-                            d.added.insert(decl.name.clone());
-                        },
-                        _ => { },
-                    }
-                }
-                d.view = Some(v.clone());
-                d
-            },
-            None => build(Export {
-                views: Vec::new(),
-                conflicts: Vec::new(),
-                ..self.export.clone()
-            }, self.index.clone(), String::new()),
-        };
-        let d = Rc::new(d);
-        self.views.borrow_mut().insert(key.to_string(), d.clone());
-        return Ok(d);
-    }
-}
+impl Root { }
 
 impl Data {
     fn decl(&self, name: &str) -> Option<&horei_api::DeclExport> {
@@ -899,16 +840,6 @@ impl Data {
             .unwrap_or_default();
     }
 
-    /// Instruments the corpus names without a snapshot: homes of external terms.
-    fn unpinned(&self) -> Vec<&Json> {
-        return self
-            .index
-            .get("unpinned")
-            .and_then(|i| i.as_array())
-            .map(|a| a.iter().collect())
-            .unwrap_or_default();
-    }
-
     fn has_snapshot(&self, law_id: &str) -> bool {
         return self.instruments().iter().any(|i| i.get("law_id").and_then(|x| x.as_str()) == Some(law_id));
     }
@@ -921,7 +852,7 @@ fn short(name: &str) -> &str {
 /// A link inside the app. Every link carries the current choice of view, so
 /// following one stays in the law being read.
 fn page_href(path: &str) -> String {
-    format!("#/{path}{}", query())
+    format!("#/{path}{}", QUERY.with(|q| q.borrow().clone()))
 }
 
 fn decl_href(name: &str) -> String {
@@ -939,10 +870,6 @@ fn law_href(law_id: &str, path: Option<&str>) -> String {
     };
 }
 
-fn provision_path(p: &horei_api::Provision) -> String {
-    return p.path();
-}
-
 fn term_text(d: &horei_api::DeclExport) -> Option<String> {
     let term = d.term.as_ref()?;
     if js::locale_en() {
@@ -955,7 +882,7 @@ fn term_text(d: &horei_api::DeclExport) -> Option<String> {
 
 // ---- helpers over components -----------------------------------------------------
 fn text(s: &str) -> El {
-    return js::text_node(s);
+    return leaf_text(LeafTextArgs { text: s.to_string() }).root;
 }
 
 fn link(text: &str, href: &str) -> El {
@@ -993,36 +920,6 @@ fn section(title: &str, body: El) -> El {
     }).root;
 }
 
-/// Statute text with encoded terms linked to their definitions.
-fn link_terms(d: &Data, s: &str) -> El {
-    let mut out = Vec::new();
-    let mut buf = String::new();
-    let mut i = 0;
-    let chars: Vec<char> = s.chars().collect();
-    while i < chars.len() {
-        let rest: String = chars[i..].iter().collect();
-        if let Some((term, name)) = d.terms.iter().find(|(term, _)| rest.starts_with(term.as_str())) {
-            if !buf.is_empty() {
-                out.push(text(&buf));
-                buf.clear();
-            }
-            out.push(leaf_term_link(LeafTermLinkArgs {
-                text: term.clone(),
-                href: decl_href(name),
-                title: name.clone(),
-            }).root);
-            i += term.chars().count();
-        } else {
-            buf.push(chars[i]);
-            i += 1;
-        }
-    }
-    if !buf.is_empty() {
-        out.push(text(&buf));
-    }
-    return inline(out);
-}
-
 /// Lean source with «name» tokens linked where they resolve to one declaration.
 fn link_lean(d: &Data, src: &str, self_name: &str) -> Vec<El> {
     let mut out = Vec::new();
@@ -1046,27 +943,6 @@ fn link_lean(d: &Data, src: &str, self_name: &str) -> Vec<El> {
     return out;
 }
 
-fn decl_card(d: &Data, name: &str) -> El {
-    let Some(decl) = d.decl(name) else {
-        return note(&format!("{name}?"));
-    };
-    let mut header = vec![link_code(name), leaf_pill(LeafPillArgs {
-        text: decl.kind.clone(),
-        title: None,
-    }).root];
-    if matches!(decl.ir, Some(Decl::Function { .. })) {
-        header.push(leaf_pill_link(LeafPillLinkArgs {
-            text: t("form"),
-            href: form_href(name),
-        }).root);
-    }
-    let src = decl.source.clone().unwrap_or_else(|| decl.type_.clone());
-    return cont_decl_card(ContDeclCardArgs {
-        header: header,
-        body: leaf_code_block(LeafCodeBlockArgs { children: link_lean(d, &src, name) }).root,
-    }).root;
-}
-
 fn link_code(name: &str) -> El {
     let a = leaf_link(LeafLinkArgs {
         text: String::new(),
@@ -1082,7 +958,7 @@ fn egov_href(law_id: &str) -> String {
 }
 
 fn provision_link(p: &horei_api::Provision) -> El {
-    let path = provision_path(p);
+    let path = p.path();
     let title = if p.instrument.title.is_empty() {
         p.instrument.law_id.clone()
     } else {
@@ -1101,44 +977,16 @@ fn provision_link(p: &horei_api::Provision) -> El {
     return link(&format!("{title} {path}"), &law_href(&p.instrument.law_id, Some(&path)));
 }
 
-/// The provision a 準用 declaration applies, linked like a citation, with the 読み替え
-/// it states: 「A」→「B」.
-fn application(d: &Data, a: &horei_api::Application) -> El {
-    let title =
-        d
-            .export
-            .instruments
-            .iter()
-            .find(|i| i.law_id == a.law_id)
-            .map(|i| i.title.clone())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| a.law_id.clone());
-    let label = format!("{title} {}", a.path);
-    let mut out = vec![if data().has_snapshot(&a.law_id) {
-        link(&label, &law_href(&a.law_id, Some(&a.path)))
-    } else {
-        link(&label, &egov_href(&a.law_id))
-    }];
-    for (from, to) in &a.readings {
-        out.push(text(&format!("　「{from}」→「{to}」")));
-    }
-    return inline(out);
-}
-
-fn status_key(s: TermStatus) -> &'static str {
-    return match s {
+/// A term, shown the same way wherever it appears: the source term linked to the
+/// declaration that carries it, its translation, status and citation, and for a
+/// term nothing encoded decides, who does and why it is asked directly.
+fn term_card(decl: &str, term: &horei_api::Term, provision: Option<&horei_api::Provision>, explain: bool) -> El {
+    let key: &'static str = match term.status {
         TermStatus::Defined => "defined",
         TermStatus::OpenTextured => "open",
         TermStatus::Delegated => "delegated",
         TermStatus::External => "external",
     };
-}
-
-/// A term, shown the same way wherever it appears: the source term linked to the
-/// declaration that carries it, its translation, status and citation, and for a
-/// term nothing encoded decides, who does and why it is asked directly.
-fn term_card(decl: &str, term: &horei_api::Term, provision: Option<&horei_api::Provision>, explain: bool) -> El {
-    let key = status_key(term.status);
     let note = match term.status {
         _ if !explain => None,
         TermStatus::Defined => None,
@@ -1167,7 +1015,53 @@ pub async fn main() {
     let body = js::document().body().expect("body");
     body.set_inner_html("");
     body.append_child(&note(&t("loading"))).unwrap();
-    match load().await {
+    let loaded: Result<Root, JsValue> = async {
+        let status = content_status().await?;
+        let Some(id) = status.id.clone() else {
+            return Err(
+                JsValue::from_str(
+                    &format!(
+                        "No corpus content is available: {}",
+                        status.error.as_deref().unwrap_or("the server gave no reason")
+                    ),
+                ),
+            );
+        };
+
+        // The server shows only versions it reads; a page older than the server (cached
+        // across a deploy) may not.
+        if let Some(v) = status.ir_version.filter(|v| *v > horei_api::IR_VERSION) {
+            return Err(
+                JsValue::from_str(
+                    &format!(
+                        "The content is in export format {v}, but this page reads up to {}; reload to get the newer page.",
+                        horei_api::IR_VERSION
+                    ),
+                ),
+            );
+        }
+        if let Some(v) = status.site_version.filter(|v| *v > horei_api::SITE_VERSION) {
+            return Err(
+                JsValue::from_str(
+                    &format!(
+                        "The content is in data format {v}, but this page reads up to {}; reload to get the newer page.",
+                        horei_api::SITE_VERSION
+                    ),
+                ),
+            );
+        }
+        CONTENT.with(|c| *c.borrow_mut() = Some((id, status)));
+        let index_text = js::fetch_text(&content_url("index.json")).await?;
+        let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
+        let index: Json = serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        return Ok(Root {
+            index: index,
+            export: export,
+            views: RefCell::new(BTreeMap::new()),
+        });
+    }.await;
+    match loaded {
         Ok(r) => ROOT.with(|s| *s.borrow_mut() = Some(Rc::new(r))),
         Err(e) => {
             body.set_inner_html("");
@@ -1175,10 +1069,47 @@ pub async fn main() {
             return;
         },
     }
-    wasm_bindgen_futures::spawn_local(watch_content());
-    js::on_app(&js::window(), "hashchange", |_| {
-        wasm_bindgen_futures::spawn_local(route())
+    wasm_bindgen_futures::spawn_local(async {
+        loop {
+            {
+                let ms: i32 = 5 * 60 * 1000;
+                let p = js_sys::Promise::new(&mut |resolve, _| {
+                    js::window()
+                        .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+                        .expect("setTimeout");
+                });
+                wasm_bindgen_futures::JsFuture::from(p).await.expect("a timer promise only resolves");
+            }
+            let update = content_status().await;
+            let failure = match update {
+                Ok(status) => {
+                    CONTENT.with(|c| {
+                        if let Some((_, s)) = c.borrow_mut().as_mut() {
+                            *s = status;
+                        }
+                    });
+                    None
+                },
+                Err(e) => Some(format!("{}: {}", t("contentCheckFailed"), js::error_text(&e))),
+            };
+            if let Some(el) = js::document().get_element_by_id("content-status") {
+                fill_content_notice(&el);
+                if let Some(f) = failure {
+                    el.append_child(&note(&f)).unwrap();
+                }
+            }
+        }
     });
+    {
+        let target: &web_sys::EventTarget = &js::window();
+        let event: &str = "hashchange";
+        let f = |_: web_sys::Event| {
+            wasm_bindgen_futures::spawn_local(route())
+        };
+        let c = js::Listener::new(f);
+        target.add_event_listener_with_callback(event, c.as_ref().unchecked_ref()).expect("listener");
+        js::APP_CLOSURES.with(|v| v.borrow_mut().push(c));
+    }
     route().await;
 }
 
@@ -1212,15 +1143,6 @@ async fn content_status() -> Result<ContentStatus, JsValue> {
     return serde_json::from_str(&text).map_err(|e| JsValue::from_str(&format!("content/latest.json: {e}")));
 }
 
-/// The line under the crumbs about the content: a newer version to reload into,
-/// the reason the latest one is not shown, or a failed check.
-fn content_notice() -> El {
-    let el = inline(vec![]);
-    el.set_id("content-status");
-    fill_content_notice(&el);
-    return el;
-}
-
 fn fill_content_notice(el: &El) {
     el.set_inner_html("");
     let Some((shown, status)) = CONTENT.with(|c| c.borrow().clone()) else {
@@ -1238,79 +1160,6 @@ fn fill_content_notice(el: &El) {
     if let Some(e) = &status.error {
         el.append_child(&note(&format!("{} ({e})", t("contentStale")))).unwrap();
     }
-}
-
-/// Ask the server every few minutes whether newer content is published, and say so
-/// on the page; a failed check is shown too.
-async fn watch_content() {
-    loop {
-        js::sleep_ms(5 * 60 * 1000).await;
-        let update = content_status().await;
-        let failure = match update {
-            Ok(status) => {
-                CONTENT.with(|c| {
-                    if let Some((_, s)) = c.borrow_mut().as_mut() {
-                        *s = status;
-                    }
-                });
-                None
-            },
-            Err(e) => Some(format!("{}: {}", t("contentCheckFailed"), js::error_text(&e))),
-        };
-        if let Some(el) = js::document().get_element_by_id("content-status") {
-            fill_content_notice(&el);
-            if let Some(f) = failure {
-                el.append_child(&note(&f)).unwrap();
-            }
-        }
-    }
-}
-
-async fn load() -> Result<Root, JsValue> {
-    let status = content_status().await?;
-    let Some(id) = status.id.clone() else {
-        return Err(
-            JsValue::from_str(
-                &format!(
-                    "No corpus content is available: {}",
-                    status.error.as_deref().unwrap_or("the server gave no reason")
-                ),
-            ),
-        );
-    };
-
-    // The server shows only versions it reads; a page older than the server (cached
-    // across a deploy) may not.
-    if let Some(v) = status.ir_version.filter(|v| *v > horei_api::IR_VERSION) {
-        return Err(
-            JsValue::from_str(
-                &format!(
-                    "The content is in export format {v}, but this page reads up to {}; reload to get the newer page.",
-                    horei_api::IR_VERSION
-                ),
-            ),
-        );
-    }
-    if let Some(v) = status.site_version.filter(|v| *v > horei_api::SITE_VERSION) {
-        return Err(
-            JsValue::from_str(
-                &format!(
-                    "The content is in data format {v}, but this page reads up to {}; reload to get the newer page.",
-                    horei_api::SITE_VERSION
-                ),
-            ),
-        );
-    }
-    CONTENT.with(|c| *c.borrow_mut() = Some((id, status)));
-    let index_text = js::fetch_text(&content_url("index.json")).await?;
-    let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
-    let index: Json = serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    return Ok(Root {
-        index: index,
-        export: export,
-        views: RefCell::new(BTreeMap::new()),
-    });
 }
 
 fn build(export: Export, index: Json, dir: String) -> Data {
@@ -1352,122 +1201,98 @@ enum Shown {
     NotBuilt,
 }
 
-fn resolve(export: &Export, choice: &Choice) -> Shown {
-    if !choice.bills.is_empty() {
-        let bills: Vec<&str> = choice.bills.iter().map(String::as_str).collect();
-        match export.with_bills(&bills) {
-            horei_api::Selection::View(v) => return Shown::View(Some(v.id.clone())),
-            horei_api::Selection::Conflict(c) => return Shown::Conflict(c.clone()),
-            horei_api::Selection::NotBuilt => return Shown::NotBuilt,
-            horei_api::Selection::Enacted => { },
-        }
-    }
-    let date = choice.at.clone().unwrap_or_else(today);
-    return Shown::View(export.in_force(&date).map(|v| v.id.clone()));
-}
-
 fn go(path: &str, choice: &Choice) {
     let _ = js::window().location().set_hash(&format!("/{path}{}", choice.query()));
 }
 
-/// The selector under the header: a date, and the bills to apply. Absent while the
-/// corpus has one state only.
-fn view_bar(root: &Root, d: &Data, choice: &Choice, shown: &Shown, path: &str) -> Option<El> {
-    if root.export.views.is_empty() {
-        return None;
-    }
-    let date = input_text(InputTextArgs {
-        kind: "date".into(),
-        placeholder: None,
-        value: Some(choice.at.clone().unwrap_or_else(today)),
-        size: 0.0,
-    }).root;
-    {
-        let path = path.to_string();
-        let el = date.clone();
-        js::on(&date, "change", move |_| {
-            let v = js::input_value(&el);
-            let at = Some(v).filter(|v| !v.is_empty() && *v != today());
-            go(&path, &Choice {
-                at: at,
-                bills: Vec::new(),
-            });
-        });
-    }
-    let mut bills: Vec<&horei_api::View> = root.export.bills().collect();
-    bills.sort_by(|a, b| a.id.cmp(&b.id));
-    let checks: Vec<El> = bills.iter().map(|b| {
-        let c = input_check(InputCheckArgs {
-            label: b.title.clone(),
-            checked: choice.bills.contains(&b.id),
-        });
-        let path = path.to_string();
-        let id = b.id.clone();
-        let current = choice.clone();
-        js::on(&c.input, "change", move |_| {
-            let mut next = current.clone();
-            if next.bills.contains(&id) {
-                next.bills.retain(|x| x != &id);
-            } else {
-                next.bills.push(id.clone());
-                next.bills.sort();
-            }
-            go(&path, &next);
-        });
-        return c.root;
-    }).collect();
-    let summary = match &d.view {
-        None => t("stateBase"),
-        Some(v) => match &v.date {
-            Some(date) => format!("{date} {}: {}", t("stateFrom"), v.title),
-            None => format!("{} {}", t("stateBills"), v.title),
-        },
-    };
-    let detail = d.view.as_ref().map(|v| {
-        let mut parts =
-            vec![
-                format!("{} {}", t("amended"), d.amended.len()),
-                format!("{} {}", t("added"), d.added.len()),
-                format!("{} {}", t("repealed"), v.removed.len()),
-            ];
-        if v.is_pending() {
-            parts.push(t("billsNote"));
-        }
-        return parts.join(" · ");
-    });
-    let warning = match shown {
-        Shown::Conflict(c) => Some(format!("{}: {}", t("conflict"), c.reason)),
-        Shown::NotBuilt => Some(t("notBuilt")),
-        Shown::View(_) => None,
-    };
-    return Some(cont_view_bar(ContViewBarArgs {
-        date_label: t("asOf"),
-        date: date,
-        bills_label: t("bills"),
-        bills: checks,
-        summary: summary,
-        detail: detail,
-        warning: warning,
-    }).root);
-}
-
 async fn route() {
-    js::clear_page_closures();
+    {
+        let old = js::PAGE_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+        js::LAST_PAGE_CLOSURES.with(|c| *c.borrow_mut() = old);
+    }
     let root = ROOT.with(|r| r.borrow().clone()).expect("root loaded");
-    let full = js::hash();
+    let full = js::window().location().hash().unwrap_or_default();
     let (hash, choice) = match full.split_once('?') {
-        Some((h, q)) => (h.to_string(), Choice::parse(q)),
+        Some((h, q)) => (h.to_string(), {
+            let query: &str = q;
+            let mut c = Choice::default();
+            for pair in query.split('&') {
+                let Some((k, v)) = pair.split_once('=') else {
+                    continue;
+                };
+                let v = js_sys::decode_uri_component(v).map(String::from).unwrap_or_default();
+                match k {
+                    "at" if !v.is_empty() => c.at = Some(v),
+                    "bills" => {
+                        c.bills = v.split(',').filter(|b| !b.is_empty()).map(String::from).collect()
+                    },
+                    _ => { },
+                }
+            }
+            c
+        }),
         None => (full.clone(), Choice::default()),
     };
     QUERY.with(|q| *q.borrow_mut() = choice.query());
-    let shown = resolve(&root.export, &choice);
+    let shown = 'resolve: {
+        let export: &Export = &root.export;
+        let choice: &Choice = &choice;
+        if !choice.bills.is_empty() {
+            let bills: Vec<&str> = choice.bills.iter().map(String::as_str).collect();
+            match export.with_bills(&bills) {
+                horei_api::Selection::View(v) => break 'resolve Shown::View(Some(v.id.clone())),
+                horei_api::Selection::Conflict(c) => break 'resolve Shown::Conflict(c.clone()),
+                horei_api::Selection::NotBuilt => break 'resolve Shown::NotBuilt,
+                horei_api::Selection::Enacted => { },
+            }
+        }
+        let date = choice.at.clone().unwrap_or_else(today);
+        break 'resolve Shown::View(export.in_force(&date).map(|v| v.id.clone()));
+    };
 
     // Bills that cannot be shown together leave enacted law on the page.
     let view = match &shown {
         Shown::View(v) => v.clone(),
         _ => root.export.in_force("9999-12-31").map(|v| v.id.clone()),
     };
-    let d = match root.data(view.as_deref()).await {
+    let view_data: Result<Rc<Data>, JsValue> = async {
+        let view: Option<&str> = view.as_deref();
+        let key = view.unwrap_or("");
+        if let Some(d) = root.views.borrow().get(key) {
+            return Ok::<Rc<Data>, JsValue>(d.clone());
+        }
+        let d = match view.and_then(|id| root.export.views.iter().find(|v| v.id == id)) {
+            Some(v) => {
+                let dir = format!("view/{}/", js_sys::encode_uri_component(&v.id));
+                let text = js::fetch_text(&content_url(&format!("{dir}index.json"))).await?;
+                let index: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+                let export = root.export.view(&v.id).expect("view exists");
+                let mut d = build(export, index, dir);
+                for decl in &v.decls {
+                    match root.export.decl(&decl.name) {
+                        Some(base) if base.source != decl.source => {
+                            d.amended.insert(decl.name.clone());
+                        },
+                        None => {
+                            d.added.insert(decl.name.clone());
+                        },
+                        _ => { },
+                    }
+                }
+                d.view = Some(v.clone());
+                d
+            },
+            None => build(Export {
+                views: Vec::new(),
+                conflicts: Vec::new(),
+                ..root.export.clone()
+            }, root.index.clone(), String::new()),
+        };
+        let d = Rc::new(d);
+        root.views.borrow_mut().insert(key.to_string(), d.clone());
+        return Ok(d);
+    }.await;
+    let d = match view_data {
         Ok(d) => d,
         Err(e) => {
             let body = js::document().body().expect("body");
@@ -1478,23 +1303,490 @@ async fn route() {
     };
     DATA.with(|s| *s.borrow_mut() = Some(d.clone()));
     let path = hash.trim_start_matches('#').trim_start_matches('/').to_string();
-    let bar = view_bar(&root, &d, &choice, &shown, &path);
+    let bar = 'view_bar: {
+        let root: &Root = &root;
+        let d: &Data = &d;
+        let choice: &Choice = &choice;
+        let shown: &Shown = &shown;
+        let path: &str = &path;
+        if root.export.views.is_empty() {
+            break 'view_bar None;
+        }
+        let date = input_text(InputTextArgs {
+            kind: "date".into(),
+            placeholder: None,
+            value: Some(choice.at.clone().unwrap_or_else(today)),
+            size: 0.0,
+        }).root;
+        {
+            let path = path.to_string();
+            let el = date.clone();
+            js::on(&date, "change", move |_| {
+                let v = js::input_value(&el);
+                let at = Some(v).filter(|v| !v.is_empty() && *v != today());
+                go(&path, &Choice {
+                    at: at,
+                    bills: Vec::new(),
+                });
+            });
+        }
+        let mut bills: Vec<&horei_api::View> = root.export.bills().collect();
+        bills.sort_by(|a, b| a.id.cmp(&b.id));
+        let checks: Vec<El> = bills.iter().map(|b| {
+            let c = input_check(InputCheckArgs {
+                label: b.title.clone(),
+                checked: choice.bills.contains(&b.id),
+            });
+            let path = path.to_string();
+            let id = b.id.clone();
+            let current = choice.clone();
+            js::on(&c.input, "change", move |_| {
+                let mut next = current.clone();
+                if next.bills.contains(&id) {
+                    next.bills.retain(|x| x != &id);
+                } else {
+                    next.bills.push(id.clone());
+                    next.bills.sort();
+                }
+                go(&path, &next);
+            });
+            return c.root;
+        }).collect();
+        let summary = match &d.view {
+            None => t("stateBase"),
+            Some(v) => match &v.date {
+                Some(date) => format!("{date} {}: {}", t("stateFrom"), v.title),
+                None => format!("{} {}", t("stateBills"), v.title),
+            },
+        };
+        let detail = d.view.as_ref().map(|v| {
+            let mut parts =
+                vec![
+                    format!("{} {}", t("amended"), d.amended.len()),
+                    format!("{} {}", t("added"), d.added.len()),
+                    format!("{} {}", t("repealed"), v.removed.len()),
+                ];
+            if v.is_pending() {
+                parts.push(t("billsNote"));
+            }
+            return parts.join(" · ");
+        });
+        let warning = match shown {
+            Shown::Conflict(c) => Some(format!("{}: {}", t("conflict"), c.reason)),
+            Shown::NotBuilt => Some(t("notBuilt")),
+            Shown::View(_) => None,
+        };
+        break 'view_bar Some(cont_view_bar(ContViewBarArgs {
+            date_label: t("asOf"),
+            date: date,
+            bills_label: t("bills"),
+            bills: checks,
+            summary: summary,
+            detail: detail,
+            warning: warning,
+        }).root);
+    };
     let parts: Vec<String> = hash.trim_start_matches('#').trim_start_matches('/').split('/').map(|p| {
         return js_sys::decode_uri_component(p).map(String::from).unwrap_or_default();
     }).collect();
     let mut crumbs = vec![link(&t("laws"), &page_href(""))];
-    let status = content_notice();
+    let status = {
+        let el = inline(vec![]);
+        el.set_id("content-status");
+        fill_content_notice(&el);
+        el
+    };
     let body = match parts.first().map(String::as_str) {
-        None | Some("") => view_index(&d),
+        None | Some("") => {
+            let d: &Data = &d;
+            let rows: Vec<Vec<El>> = d
+                .instruments()
+                .iter()
+                .map(|i| {
+                    let id = i["law_id"].as_str().unwrap_or("");
+                    let title = i["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+                    vec![
+                        link(title, &law_href(id, None)),
+                        text(&i.get("kind").and_then(|k| k.as_str()).map(kind_label).unwrap_or_default()),
+                        code(i["revision_id"].as_str().unwrap_or("")),
+                        {
+                            let i: &Json = i;
+                            let (cited, covered, partial, none) = {
+                                let c = |k: &str| {
+                                    return i
+                                        .get("counts")
+                                        .and_then(|c| c.get(k))
+                                        .and_then(|v| v.as_f64())
+                                        .unwrap_or(0.0);
+                                };
+                                (c("cited"), c("covered"), c("partial"), c("none"))
+                            };
+                            let title =
+                                format!(
+                                    "{}: {cited}, {}: {covered}, {}: {partial}, {}: {none}",
+                                    t("cited"),
+                                    t("covered"),
+                                    t("partial"),
+                                    t("none")
+                                );
+                            inline(
+                                vec![
+                                    leaf_coverage_bar(LeafCoverageBarArgs {
+                                        cited: cited,
+                                        covered: covered,
+                                        partial: partial,
+                                        none: none,
+                                        title: title,
+                                    }).root,
+                                    text(" "),
+                                    note_inline(
+                                        &format!("{}+{}/{}", cited, covered, cited + covered + partial + none),
+                                    ),
+                                ],
+                            )
+                        },
+                        text(&i.get("decls").and_then(|x| x.as_u64()).unwrap_or(0).to_string()),
+                    ]
+                })
+                .chain(
+                    d
+                        .index
+                        .get("unpinned")
+                        .and_then(|i| i.as_array())
+                        .map(|a| a.iter().collect::<Vec<&Json>>())
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|i| {
+                            let id = i["law_id"].as_str().unwrap_or("");
+                            let title = i["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+                            vec![
+                                link(title, &egov_href(id)),
+                                text(&i.get("kind").and_then(|k| k.as_str()).map(kind_label).unwrap_or_default()),
+                                note_inline(&t("notInCorpus")),
+                                note_inline(&t("external")),
+                                text(&i.get("decls").and_then(|x| x.as_u64()).unwrap_or(0).to_string()),
+                            ]
+                        }),
+                )
+                .collect();
+            let table = cont_table(ContTableArgs {
+                headers: vec![t("laws"), String::new(), "e-Gov".into(), t("coverage"), t("decls")],
+                rows: rows,
+            }).root;
+            let totals =
+                format!(
+                    "{} {}, {} {}",
+                    d.index.get("decls").and_then(|x| x.as_u64()).unwrap_or(0),
+                    t("decls"),
+                    d.index.get("vectors").and_then(|x| x.as_u64()).unwrap_or(0),
+                    t("vectors")
+                );
+            let mut top = vec![page_title(PageTitleArgs {
+                title: t("laws"),
+                subtitle: None,
+            }).root, table, note(&totals)];
+            if d.instruments().iter().any(|i| i.get("enacted_text").and_then(|x| x.as_bool()) == Some(true)) {
+                top.push(note(&t("enactedText")));
+            }
+            let changes = 'view_changes: {
+                let Some(v) = d.view.as_ref() else {
+                    break 'view_changes None;
+                };
+                let mut names: Vec<(&String, String)> =
+                    d
+                        .amended
+                        .iter()
+                        .map(|n| (n, t("amended")))
+                        .chain(d.added.iter().map(|n| (n, t("added"))))
+                        .collect();
+                names.sort();
+                let mut out = vec![cont_link_list(ContLinkListArgs {
+                    hrefs: names.iter().map(|(n, _)| decl_href(n)).collect(),
+                    texts: names.iter().map(|(n, _)| short(n).to_string()).collect(),
+                    notes: names.iter().map(|(n, _)| d.decl(n).and_then(term_text).unwrap_or_default()).collect(),
+                    pill_texts: names.iter().map(|(_, label)| label.clone()).collect(),
+                    pill_hrefs: names.iter().map(|(n, _)| decl_href(n)).collect(),
+                }).root];
+                if !v.removed.is_empty() {
+                    let mut line = vec![text(&format!("{}: ", t("repealed")))];
+                    for (i, n) in v.removed.iter().enumerate() {
+                        if i > 0 {
+                            line.push(text("、"));
+                        }
+                        line.push(code(short(n)));
+                    }
+                    out.push(par(line));
+                }
+                let rebuilt = v.decls.len() - d.amended.len() - d.added.len();
+                if rebuilt > 0 {
+                    out.push(note(&format!("{rebuilt} {}", t("rebuilt"))));
+                }
+                if !v.failed.is_empty() {
+                    out.push(note(&format!("{} ({})", t("brokenTests"), v.failed.len())));
+
+                    // Only the tests that fail in themselves; the rest fail for using one of these.
+                    for f in v.failed.iter().filter(|f| !f.reason.ends_with("which does not hold under this view")) {
+                        let first = f.source.lines().next().unwrap_or("");
+                        let why = f.reason.lines().take(3).collect::<Vec<_>>().join(" ");
+                        out.push(par(vec![code(first), text(" — "), text(&why)]));
+                    }
+                }
+                break 'view_changes Some(stack(out));
+            };
+            if let Some(changes) = changes {
+                top.push(section(&t("changesHere"), changes));
+            }
+            top.push(
+                par(vec![link(&t("ai"), &page_href("ai")), text(" · "), link(&t("mcp"), &page_href("mcp"))]),
+            );
+            stack(top)
+        },
         Some("law") if parts.len() >= 2 => {
             crumbs.push(link(&parts[1], &law_href(&parts[1], None)));
             match d.law(&parts[1]).await {
                 Ok(law) => {
                     if parts.len() >= 3 {
                         let path = parts[2..].join("/");
-                        view_article(&d, &parts[1], &law, &path)
+                        'view_article: {
+                            let d: &Rc<Data> = &d;
+                            let law_id: &str = &parts[1];
+                            let law: &Json = &law;
+                            let path: &str = &path;
+                            let article = path.split('/').next().unwrap_or(path);
+                            let Some(node) = find(&law["root"], article) else {
+                                break 'view_article note(&format!("{}: {path}", t("notFound")));
+                            };
+
+                            /// `inherited`: declarations of the nearest cited ancestor, shown for covered
+                            /// elements.
+                            fn render(d: &Rc<Data>, law_id: &str, n: &Json, inherited: &[String]) -> El {
+                                let path = n.get("path").and_then(|p| p.as_str()).map(str::to_string);
+                                let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                                let own = own_decls(n);
+
+                                // What the button reveals: own declarations, else the ancestor's, else the
+                                // descendants'.
+                                let decls: Vec<String> = if !own.is_empty() {
+                                    own.clone()
+                                } else if status == "covered" {
+                                    inherited.to_vec()
+                                } else {
+                                    let mut v = Vec::new();
+                                    descendant_decls(n, &mut v);
+                                    v
+                                };
+                                let (button, panel, anchor, id) = match &path {
+                                    Some(p) => {
+                                        let panel = cont_lean_panel(ContLeanPanelArgs {}).root;
+                                        let btn = input_provision_button(InputProvisionButtonArgs {
+                                            status: status.clone(),
+                                            count: own.len() as f64,
+                                            path: p.clone(),
+                                            label_lean: t("lean"),
+                                            label_unencoded: t("none"),
+                                        }).root;
+                                        let filled = Rc::new(RefCell::new(false));
+                                        let (d2, panel2, decls2, p2) =
+                                            (d.clone(), panel.clone(), decls.clone(), p.clone());
+                                        js::on(&btn, "click", move |_| {
+                                            if !*filled.borrow() {
+                                                *filled.borrow_mut() = true;
+                                                if decls2.is_empty() {
+                                                    panel2
+                                                        .append_child(
+                                                            &par(
+                                                                vec![
+                                                                    text(&t("notYet")),
+                                                                    text(" "),
+                                                                    code(&format!("@[provision \"{p2}\"]")),
+                                                                ],
+                                                            ),
+                                                        )
+                                                        .unwrap();
+                                                } else {
+                                                    for name in &decls2 {
+                                                        let card = 'decl_card: {
+                                                            let d: &Data = &d2;
+                                                            let Some(decl) = d.decl(name) else {
+                                                                break 'decl_card note(&format!("{name}?"));
+                                                            };
+                                                            let mut header =
+                                                                vec![link_code(name), leaf_pill(LeafPillArgs {
+                                                                    text: decl.kind.clone(),
+                                                                    title: None,
+                                                                }).root];
+                                                            if matches!(decl.ir, Some(Decl::Function { .. })) {
+                                                                header.push(leaf_pill_link(LeafPillLinkArgs {
+                                                                    text: t("form"),
+                                                                    href: form_href(name),
+                                                                }).root);
+                                                            }
+                                                            let src =
+                                                                decl
+                                                                    .source
+                                                                    .clone()
+                                                                    .unwrap_or_else(|| decl.type_.clone());
+                                                            break 'decl_card cont_decl_card(ContDeclCardArgs {
+                                                                header: header,
+                                                                body: leaf_code_block(
+                                                                    LeafCodeBlockArgs {
+                                                                        children: link_lean(d, &src, name),
+                                                                    },
+                                                                ).root,
+                                                            }).root;
+                                                        };
+                                                        panel2.append_child(&card).unwrap();
+                                                    }
+                                                }
+                                            }
+                                            let hidden_class = class_hidden(ClassHiddenArgs {}).value;
+                                            js::set_hidden(&panel2, !panel2.class_list().contains(&hidden_class));
+                                        });
+                                        (
+                                            Some(btn),
+                                            Some(panel),
+                                            Some(
+                                                leaf_anchor(
+                                                    LeafAnchorArgs { href: law_href(law_id, Some(p)) },
+                                                ).root,
+                                            ),
+                                            Some(format!("p-{p}")),
+                                        )
+                                    },
+                                    None => (None, None, None, None),
+                                };
+                                let title = node_label(n);
+                                let body_text =
+                                    n.get("text").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| {
+                                        let d: &Data = d;
+                                        let mut out = Vec::new();
+                                        let mut buf = String::new();
+                                        let mut i = 0;
+                                        let chars: Vec<char> = s.chars().collect();
+                                        while i < chars.len() {
+                                            let rest: String = chars[i..].iter().collect();
+                                            if let Some((term, name)) =
+                                                d.terms.iter().find(|(term, _)| rest.starts_with(term.as_str())) {
+                                                if !buf.is_empty() {
+                                                    out.push(text(&buf));
+                                                    buf.clear();
+                                                }
+                                                out.push(leaf_term_link(LeafTermLinkArgs {
+                                                    text: term.clone(),
+                                                    href: decl_href(name),
+                                                    title: name.clone(),
+                                                }).root);
+                                                i += term.chars().count();
+                                            } else {
+                                                buf.push(chars[i]);
+                                                i += 1;
+                                            }
+                                        }
+                                        if !buf.is_empty() {
+                                            out.push(text(&buf));
+                                        }
+                                        return inline(out);
+                                    });
+                                let pass_down: Vec<String> = if own.is_empty() {
+                                    inherited.to_vec()
+                                } else {
+                                    own.clone()
+                                };
+                                let kids =
+                                    children(n).into_iter().map(|c| render(d, law_id, c, &pass_down)).collect();
+                                return cont_statute_element(ContStatuteElementArgs {
+                                    status: status,
+                                    id: id,
+                                    button: button,
+                                    title: if title.is_empty() {
+                                        None
+                                    } else {
+                                        Some(title)
+                                    },
+                                    text: body_text,
+                                    anchor: anchor,
+                                    panel: panel,
+                                    children: kids,
+                                }).root;
+                            }
+
+                            break 'view_article stack(vec![page_title(PageTitleArgs {
+                                title: law["title"].as_str().unwrap_or("").into(),
+                                subtitle: Some(
+                                    link(law["law_num"].as_str().unwrap_or(""), &law_href(law_id, None)),
+                                ),
+                            }).root, render(d, law_id, node, &[])]);
+                        }
                     } else {
-                        view_toc(&parts[1], &law)
+                        let law_id: &str = &parts[1];
+                        let law: &Json = &law;
+
+                        fn build(law_id: &str, n: &Json) -> El {
+                            let label = node_label(n);
+
+                            // Articles and appendices (別表, 様式, …) are the entries.
+                            let tag = n.get("tag").and_then(|x| x.as_str()).unwrap_or("");
+                            if tag == "Article" || tag.starts_with("Appdx") {
+                                let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("none");
+                                let path = n.get("path").and_then(|p| p.as_str());
+                                let lab =
+                                    inline(
+                                        vec![
+                                            leaf_status_dot(LeafStatusDotArgs { status: status.into() }).root,
+                                            link(if label.is_empty() {
+                                                n["tag"].as_str().unwrap_or("")
+                                            } else {
+                                                &label
+                                            }, &law_href(law_id, path)),
+                                        ],
+                                    );
+                                return cont_toc_node(ContTocNodeArgs {
+                                    label: lab,
+                                    children: vec![],
+                                    container: false,
+                                }).root;
+                            }
+                            let kids =
+                                children(n)
+                                    .into_iter()
+                                    .filter(|c| c.get("tag").and_then(|x| x.as_str()) != Some("Paragraph"))
+                                    .map(|c| build(law_id, c))
+                                    .collect();
+                            return cont_toc_node(ContTocNodeArgs {
+                                label: text(if label.is_empty() {
+                                    n["tag"].as_str().unwrap_or("")
+                                } else {
+                                    &label
+                                }),
+                                children: kids,
+                                container: true,
+                            }).root;
+                        }
+
+                        let subtitle =
+                            inline(
+                                vec![
+                                    text(law["law_num"].as_str().unwrap_or("")),
+                                    text(" · "),
+                                    code(law["revision_id"].as_str().unwrap_or("")),
+                                ],
+                            );
+                        stack(
+                            vec![
+                                page_title(PageTitleArgs {
+                                    title: law["title"].as_str().unwrap_or("").into(),
+                                    subtitle: Some(subtitle),
+                                }).root,
+                                cont_toc_root(
+                                    ContTocRootArgs {
+                                        children: children(&law["root"])
+                                            .into_iter()
+                                            .map(|c| build(law_id, c))
+                                            .collect(),
+                                    },
+                                ).root,
+                            ],
+                        )
                     }
                 },
                 Err(e) => {
@@ -1504,16 +1796,392 @@ async fn route() {
         },
         Some("decl") if parts.len() >= 2 => {
             crumbs.push(link(short(&parts[1]), &decl_href(&parts[1])));
-            view_decl(&d, &parts[1])
+            'view_decl: {
+                let d: &Data = &d;
+                let name: &str = &parts[1];
+                let Some(decl) = d.decl(name) else {
+                    break 'view_decl note(&format!("{}: {name}", t("notFound")));
+                };
+                let mut labels = Vec::new();
+                let mut values = Vec::new();
+                if d.amended.contains(name) || d.added.contains(name) {
+                    labels.push(t("changesHere"));
+                    values.push(text(&format!("{} — {}", if d.added.contains(name) {
+                        t("added")
+                    } else {
+                        t("amended")
+                    }, t("amendedNote"))));
+                }
+                if let Some(p) = &decl.provision {
+                    labels.push(t("provision"));
+                    values.push(provision_link(p));
+                }
+                if let Some(a) = &decl.applies {
+                    labels.push(t("applies"));
+                    values.push({
+                        let d: &Data = d;
+                        let a: &horei_api::Application = a;
+                        let title =
+                            d
+                                .export
+                                .instruments
+                                .iter()
+                                .find(|i| i.law_id == a.law_id)
+                                .map(|i| i.title.clone())
+                                .filter(|t| !t.is_empty())
+                                .unwrap_or_else(|| a.law_id.clone());
+                        let label = format!("{title} {}", a.path);
+                        let mut out = vec![if data().has_snapshot(&a.law_id) {
+                            link(&label, &law_href(&a.law_id, Some(&a.path)))
+                        } else {
+                            link(&label, &egov_href(&a.law_id))
+                        }];
+                        for (from, to) in &a.readings {
+                            out.push(text(&format!("　「{from}」→「{to}」")));
+                        }
+                        inline(out)
+                    });
+                }
+                if let Some(term) = &decl.term {
+                    labels.push(t("term"));
+                    values.push(term_card(name, term, None, true));
+                }
+                labels.push(t("kind"));
+                let ir_pill = match (&decl.ir, &decl.ir_error) {
+                    (Some(Decl::Function { .. }), _) => Some(leaf_pill(LeafPillArgs {
+                        text: "function".into(),
+                        title: None,
+                    }).root),
+                    (Some(Decl::Structure { .. }), _) => Some(leaf_pill(LeafPillArgs {
+                        text: "structure".into(),
+                        title: None,
+                    }).root),
+                    (Some(Decl::Enum { .. }), _) => Some(leaf_pill(LeafPillArgs {
+                        text: "enum".into(),
+                        title: None,
+                    }).root),
+                    (None, Some(e)) => Some(leaf_pill(LeafPillArgs {
+                        text: t("noIr"),
+                        title: Some(e.clone()),
+                    }).root),
+                    (None, None) => None,
+                };
+                values.push(inline([vec![text(&decl.kind), text(" ")], ir_pill.into_iter().collect()].concat()));
+                labels.push(t("module"));
+                values.push(
+                    code(&format!("{}{}", decl.module, decl.range.map(|(a, _)| format!(":{a}")).unwrap_or_default())),
+                );
+                let mut out = vec![page_title(PageTitleArgs {
+                    title: String::new(),
+                    subtitle: None,
+                }).root, cont_meta_grid(ContMetaGridArgs {
+                    labels: labels,
+                    values: values,
+                }).root];
+
+                // the title is code; replace the empty h1's text
+                if let Some(h1) = out[0].query_selector("h1").ok().flatten() {
+                    h1.append_child(&code(name)).unwrap();
+                }
+                if let Some(doc) = &decl.doc {
+                    out.push(par(vec![text(doc)]));
+                }
+                if matches!(decl.ir, Some(Decl::Function { .. })) {
+                    out.push(par(vec![leaf_action_link(LeafActionLinkArgs {
+                        text: t("openForm"),
+                        href: form_href(name),
+                    }).root]));
+                }
+                if let Some(e) = &decl.ir_error {
+                    out.push(par(vec![text(&format!("{}: ", t("noIr"))), code(e)]));
+                }
+                let src = decl.source.clone().unwrap_or_else(|| decl.type_.clone());
+                out.push(
+                    section(
+                        &t("source"),
+                        leaf_code_block(LeafCodeBlockArgs { children: link_lean(d, &src, name) }).root,
+                    ),
+                );
+                let used: Vec<String> = d.used_by.get(name).cloned().unwrap_or_default();
+                out.push(section(&t("graph"), leaf_dep_graph(LeafDepGraphArgs {
+                    dep_labels: decl.deps.iter().map(|x| short(x).to_string()).collect(),
+                    dep_hrefs: decl.deps.iter().map(|x| decl_href(x)).collect(),
+                    center: short(name).to_string(),
+                    center_href: decl_href(name),
+                    used_labels: used.iter().map(|x| short(x).to_string()).collect(),
+                    used_hrefs: used.iter().map(|x| decl_href(x)).collect(),
+                }).root));
+                let list = |names: &[String]| {
+                    return cont_link_list(ContLinkListArgs {
+                        hrefs: names.iter().map(|n| decl_href(n)).collect(),
+                        texts: names.to_vec(),
+                        notes: names.iter().map(|n| d.decl(n).and_then(term_text).unwrap_or_default()).collect(),
+                        pill_texts: names.iter().map(|_| String::new()).collect(),
+                        pill_hrefs: names.iter().map(|_| String::new()).collect(),
+                    }).root;
+                };
+                if !decl.deps.is_empty() {
+                    out.push(section(&t("deps"), list(&decl.deps)));
+                }
+                if !used.is_empty() {
+                    out.push(section(&t("usedBy"), list(&used)));
+                }
+                break 'view_decl stack(out);
+            }
         },
         Some("form") if parts.len() >= 2 => {
             crumbs.push(link(short(&parts[1]), &decl_href(&parts[1])));
             crumbs.push(link(&t("form"), &form_href(&parts[1])));
-            view_form(&d, &parts[1])
+            'view_form: {
+                let d: &Rc<Data> = &d;
+                let name: &str = &parts[1];
+                let Some(decl) = d.decl(name) else {
+                    break 'view_form note(&format!("{}: {name}", t("notFound")));
+                };
+                let schema = match Interpreter::new(&d.export).form(name) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        break 'view_form leaf_pre(LeafPreArgs { text: e.to_string() }).root;
+                    },
+                };
+                let state = Rc::new(FormState { inputs: RefCell::new(BTreeMap::new()) });
+                let asked = Rc::new(Asked::default());
+                let result_slot = stack(vec![]);
+                let fields = stack(vec![]);
+                let refresh: Rc<dyn Fn()> = {
+                    let (d, state, result_slot, fields, name, asked) =
+                        (
+                            d.clone(),
+                            state.clone(),
+                            result_slot.clone(),
+                            fields.clone(),
+                            name.to_string(),
+                            asked.clone(),
+                        );
+                    Rc::new(move || {
+                        let r = Interpreter::new(&d.export).evaluate(&name, &state.inputs.borrow());
+                        result_slot.set_inner_html("");
+                        let needed_class = class_needed(ClassNeededArgs {}).value;
+                        match r {
+                            Err(e) => result_slot
+                                .append_child(&leaf_pre(LeafPreArgs { text: e.to_string() }).root)
+                                .map(|_| ())
+                                .unwrap(),
+                            Ok(ev) => {
+                                // Ask what can be asked now; keep what was answered in view; leave the rest out
+                                // until it is its turn.
+                                let next: Vec<String> = ev.next.iter().map(ToString::to_string).collect();
+                                let show_all = asked.show_all.get();
+                                let touched = asked.touched.borrow();
+                                if let Ok(list) = fields.query_selector_all("[data-path]") {
+                                    for i in 0 .. list.length() {
+                                        if let Some(el) = list.get(i).and_then(|n| n.dyn_into::<El>().ok()) {
+                                            let p = el.get_attribute("data-path").unwrap_or_default();
+                                            js::set_class(&el, &needed_class, next.contains(&p));
+                                            let shown = show_all || next.iter().chain(touched.iter()).any(|q| {
+                                                let (inner, outer): (&str, &str) = (q, &p);
+                                                return inner
+                                                    .strip_prefix(outer)
+                                                    .map(
+                                                        |rest| rest.is_empty() || rest.starts_with(['.', '[', '?']),
+                                                    )
+                                                    .unwrap_or(false);
+                                            });
+                                            js::set_hidden(&el, !shown);
+                                        }
+                                    }
+                                }
+                                let (state_s, title) = match &ev.value {
+                                    Value::Bool(true) => ("true", t("true")),
+                                    Value::Bool(false) => ("false", t("false")),
+                                    Value::Unknown => ("unknown", t("unknownResult")),
+                                    Value::None => ("na", t("notApplicable")),
+                                    value => ("value", value_text(value)),
+                                };
+                                let mut lines = Vec::new();
+                                if state_s == "unknown" && !next.is_empty() {
+                                    let mut parts = vec![text(&format!("{}: ", t("next")))];
+                                    for (i, p) in next.iter().enumerate() {
+                                        if i > 0 {
+                                            parts.push(text(", "));
+                                        }
+                                        parts.push(code(p));
+                                    }
+                                    lines.push(inline(parts));
+                                    let later = ev.needed.len().saturating_sub(next.len());
+                                    if later > 0 {
+                                        lines.push(text(&format!("+{later} {}", t("remaining"))));
+                                    }
+                                }
+                                let mut parts = vec![text(&format!("{}: ", t("consulted")))];
+                                for (i, c) in ev.consulted.iter().enumerate() {
+                                    if i > 0 {
+                                        parts.push(text(", "));
+                                    }
+                                    parts.push(link(short(c), &decl_href(c)));
+                                }
+                                lines.push(inline(parts));
+                                result_slot.append_child(&leaf_result_box(LeafResultBoxArgs {
+                                    state: state_s.into(),
+                                    title: format!("{}: {title}", t("result")),
+                                    lines: lines,
+                                }).root).unwrap();
+                            },
+                        }
+                    })
+                };
+                for f in &schema {
+                    let (state2, refresh2, pname) = (state.clone(), refresh.clone(), f.name.clone());
+                    let set: Setter = Rc::new(move |v| {
+                        match v {
+                            Some(v) => state2.inputs.borrow_mut().insert(pname.clone(), v),
+                            None => state2.inputs.borrow_mut().remove(&pname),
+                        };
+                        refresh2();
+                    });
+                    fields.append_child(&render_field(d, &asked, f, &f.name, set)).unwrap();
+                }
+                refresh();
+                let toggle = input_button(InputButtonArgs {
+                    text: t("showAll"),
+                    primary: false,
+                }).root;
+                {
+                    let (asked, refresh, toggle2) = (asked.clone(), refresh.clone(), toggle.clone());
+                    js::on(&toggle, "click", move |_| {
+                        asked.show_all.set(!asked.show_all.get());
+                        toggle2.set_text_content(Some(&t(if asked.show_all.get() {
+                            "showAsked"
+                        } else {
+                            "showAll"
+                        })));
+                        refresh();
+                    });
+                }
+                let mut out = vec![page_title(PageTitleArgs {
+                    title: String::new(),
+                    subtitle: decl.provision.as_ref().map(provision_link),
+                }).root];
+                if let Some(h1) = out[0].query_selector("h1").ok().flatten() {
+                    h1.append_child(&code(name)).unwrap();
+                }
+                if let Some(doc) = &decl.doc {
+                    out.push(par(vec![text(doc)]));
+                }
+                if let Some(term) = &decl.term {
+                    out.push(term_card(name, term, None, true));
+                }
+                out.push(result_slot);
+                out.push(note(&t("formIntro")));
+                out.push(fields);
+                out.push(par(vec![toggle]));
+                break 'view_form stack(out);
+            }
         },
         Some("mcp") => {
             crumbs.push(link(&t("mcp"), &page_href("mcp")));
-            view_mcp()
+            {
+                let default_url =
+                    format!(
+                        "{}mcp",
+                        js::window()
+                            .location()
+                            .href()
+                            .unwrap_or_default()
+                            .split('#')
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                            .rsplit_once('/')
+                            .map(|(a, _)| format!("{a}/"))
+                            .unwrap_or_default()
+                    );
+                let url = input_text(InputTextArgs {
+                    kind: "url".into(),
+                    placeholder: None,
+                    value: Some(default_url),
+                    size: 60.0,
+                }).root;
+                let links = par(vec![]);
+                let config = leaf_pre(LeafPreArgs { text: String::new() }).root;
+                let render: Rc<dyn Fn()> = {
+                    let (url, links, config) = (url.clone(), links.clone(), config.clone());
+                    Rc::new(move || {
+                        let u = js::input_value(&url).trim().to_string();
+                        let vscode = format!("vscode:mcp/install?{}", js_sys::encode_uri_component(&serde_json::json!({
+                            "name": "horei",
+                            "type": "http",
+                            "url": u
+                        }).to_string()));
+                        let cursor =
+                            format!(
+                                "cursor://anysphere.cursor-deeplink/mcp/install?name=horei&config={}",
+                                js::window().btoa(&serde_json::json!({
+                                    "url": u
+                                }).to_string()).unwrap_or_default()
+                            );
+                        let claude_code = format!("claude mcp add --transport http horei {u}");
+                        links.set_inner_html("");
+                        for el in [leaf_action_link(LeafActionLinkArgs {
+                            text: "VS Code".into(),
+                            href: vscode,
+                        }).root, text(" "), leaf_action_link(LeafActionLinkArgs {
+                            text: "Cursor".into(),
+                            href: cursor,
+                        }).root, text(" "), code(&claude_code)] {
+                            links.append_child(&el).unwrap();
+                        }
+                        config.set_text_content(Some(&serde_json::to_string_pretty(&serde_json::json!({
+                            "mcpServers": {
+                                "horei": {
+                                    "type": "http",
+                                    "url": u
+                                }
+                            }
+                        })).unwrap()));
+                    })
+                };
+                {
+                    let render = render.clone();
+                    js::on(&url, "input", move |_| render());
+                }
+                render();
+                let local = serde_json::to_string_pretty(&serde_json::json!({
+                    "mcpServers": {
+                        "horei": {
+                            "command": "horei-server",
+                            "args":["--data", "/path/to/site/data", "mcp-stdio"]
+                        }
+                    }
+                })).unwrap();
+                stack(
+                    vec![
+                        page_title(PageTitleArgs {
+                            title: t("mcp"),
+                            subtitle: None,
+                        }).root,
+                        par(vec![text(&t("mcpIntro"))]),
+                        section(&t("mcpHosted"), stack(vec![par(vec![leaf_labelled(LeafLabelledArgs {
+                            label: t("mcpUrl"),
+                            control: url,
+                        }).root]), links, note(&t("mcpClaudeDesktop")), note(&t("mcpOther")), config])),
+                        section(
+                            &t("mcpLocal"),
+                            stack(
+                                vec![
+                                    note(&t("mcpLocalIntro")),
+                                    leaf_pre(
+                                        LeafPreArgs {
+                                            text: "nix build .#horei   # or: cargo build -p horei-server\ncargo run -p horei -- site    # writes site/data\nhorei-server --data site/data mcp-stdio".into(),
+                                        },
+                                    ).root,
+                                    leaf_pre(LeafPreArgs { text: local }).root,
+                                ],
+                            ),
+                        ),
+                    ],
+                )
+            }
         },
         Some("ai") => {
             crumbs.push(link(&t("ai"), &page_href("ai")));
@@ -1562,127 +2230,11 @@ async fn route() {
     }
 }
 
-// ---- index ------------------------------------------------------------------------------
-fn counts(i: &Json) -> (f64, f64, f64, f64) {
-    let c = |k: &str| {
-        return i.get("counts").and_then(|c| c.get(k)).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    };
-    return (c("cited"), c("covered"), c("partial"), c("none"));
-}
-
-fn coverage_bar(i: &Json) -> El {
-    let (cited, covered, partial, none) = counts(i);
-    let title =
-        format!(
-            "{}: {cited}, {}: {covered}, {}: {partial}, {}: {none}",
-            t("cited"),
-            t("covered"),
-            t("partial"),
-            t("none")
-        );
-    return inline(vec![leaf_coverage_bar(LeafCoverageBarArgs {
-        cited: cited,
-        covered: covered,
-        partial: partial,
-        none: none,
-        title: title,
-    }).root, text(" "), note_inline(&format!("{}+{}/{}", cited, covered, cited + covered + partial + none))]);
-}
-
 fn note_inline(s: &str) -> El {
     return leaf_pill(LeafPillArgs {
         text: s.into(),
         title: None,
     }).root;
-}
-
-fn view_index(d: &Data) -> El {
-    let rows: Vec<Vec<El>> = d.instruments().iter().map(|i| {
-        let id = i["law_id"].as_str().unwrap_or("");
-        let title = i["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
-        vec![
-            link(title, &law_href(id, None)),
-            text(&i.get("kind").and_then(|k| k.as_str()).map(kind_label).unwrap_or_default()),
-            code(i["revision_id"].as_str().unwrap_or("")),
-            coverage_bar(i),
-            text(&i.get("decls").and_then(|x| x.as_u64()).unwrap_or(0).to_string()),
-        ]
-    }).chain(d.unpinned().iter().map(|i| {
-        let id = i["law_id"].as_str().unwrap_or("");
-        let title = i["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
-        vec![
-            link(title, &egov_href(id)),
-            text(&i.get("kind").and_then(|k| k.as_str()).map(kind_label).unwrap_or_default()),
-            note_inline(&t("notInCorpus")),
-            note_inline(&t("external")),
-            text(&i.get("decls").and_then(|x| x.as_u64()).unwrap_or(0).to_string()),
-        ]
-    })).collect();
-    let table = cont_table(ContTableArgs {
-        headers: vec![t("laws"), String::new(), "e-Gov".into(), t("coverage"), t("decls")],
-        rows: rows,
-    }).root;
-    let totals =
-        format!(
-            "{} {}, {} {}",
-            d.index.get("decls").and_then(|x| x.as_u64()).unwrap_or(0),
-            t("decls"),
-            d.index.get("vectors").and_then(|x| x.as_u64()).unwrap_or(0),
-            t("vectors")
-        );
-    let mut top = vec![page_title(PageTitleArgs {
-        title: t("laws"),
-        subtitle: None,
-    }).root, table, note(&totals)];
-    if d.instruments().iter().any(|i| i.get("enacted_text").and_then(|x| x.as_bool()) == Some(true)) {
-        top.push(note(&t("enactedText")));
-    }
-    if let Some(changes) = view_changes(d) {
-        top.push(section(&t("changesHere"), changes));
-    }
-    top.push(par(vec![link(&t("ai"), &page_href("ai")), text(" · "), link(&t("mcp"), &page_href("mcp"))]));
-    return stack(top);
-}
-
-/// What a view changes against the law as first encoded: declarations whose text
-/// differs, ones it adds and repeals, and earlier tests it breaks.
-fn view_changes(d: &Data) -> Option<El> {
-    let v = d.view.as_ref()?;
-    let mut names: Vec<(&String, String)> =
-        d.amended.iter().map(|n| (n, t("amended"))).chain(d.added.iter().map(|n| (n, t("added")))).collect();
-    names.sort();
-    let mut out = vec![cont_link_list(ContLinkListArgs {
-        hrefs: names.iter().map(|(n, _)| decl_href(n)).collect(),
-        texts: names.iter().map(|(n, _)| short(n).to_string()).collect(),
-        notes: names.iter().map(|(n, _)| d.decl(n).and_then(term_text).unwrap_or_default()).collect(),
-        pill_texts: names.iter().map(|(_, label)| label.clone()).collect(),
-        pill_hrefs: names.iter().map(|(n, _)| decl_href(n)).collect(),
-    }).root];
-    if !v.removed.is_empty() {
-        let mut line = vec![text(&format!("{}: ", t("repealed")))];
-        for (i, n) in v.removed.iter().enumerate() {
-            if i > 0 {
-                line.push(text("、"));
-            }
-            line.push(code(short(n)));
-        }
-        out.push(par(line));
-    }
-    let rebuilt = v.decls.len() - d.amended.len() - d.added.len();
-    if rebuilt > 0 {
-        out.push(note(&format!("{rebuilt} {}", t("rebuilt"))));
-    }
-    if !v.failed.is_empty() {
-        out.push(note(&format!("{} ({})", t("brokenTests"), v.failed.len())));
-
-        // Only the tests that fail in themselves; the rest fail for using one of these.
-        for f in v.failed.iter().filter(|f| !f.reason.ends_with("which does not hold under this view")) {
-            let first = f.source.lines().next().unwrap_or("");
-            let why = f.reason.lines().take(3).collect::<Vec<_>>().join(" ");
-            out.push(par(vec![code(first), text(" — "), text(&why)]));
-        }
-    }
-    return Some(stack(out));
 }
 
 // ---- statute --------------------------------------------------------------------------------
@@ -1696,69 +2248,6 @@ fn node_label(n: &Json) -> String {
 
 fn children(n: &Json) -> Vec<&Json> {
     return n.get("children").and_then(|c| c.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
-}
-
-fn view_toc(law_id: &str, law: &Json) -> El {
-    fn build(law_id: &str, n: &Json) -> El {
-        let label = node_label(n);
-
-        // Articles and appendices (別表, 様式, …) are the entries.
-        let tag = n.get("tag").and_then(|x| x.as_str()).unwrap_or("");
-        if tag == "Article" || tag.starts_with("Appdx") {
-            let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("none");
-            let path = n.get("path").and_then(|p| p.as_str());
-            let lab =
-                inline(
-                    vec![leaf_status_dot(LeafStatusDotArgs { status: status.into() }).root, link(if label.is_empty() {
-                        n["tag"].as_str().unwrap_or("")
-                    } else {
-                        &label
-                    }, &law_href(law_id, path))],
-                );
-            return cont_toc_node(ContTocNodeArgs {
-                label: lab,
-                children: vec![],
-                container: false,
-            }).root;
-        }
-        let kids =
-            children(n)
-                .into_iter()
-                .filter(|c| c.get("tag").and_then(|x| x.as_str()) != Some("Paragraph"))
-                .map(|c| build(law_id, c))
-                .collect();
-        return cont_toc_node(ContTocNodeArgs {
-            label: text(if label.is_empty() {
-                n["tag"].as_str().unwrap_or("")
-            } else {
-                &label
-            }),
-            children: kids,
-            container: true,
-        }).root;
-    }
-
-    let subtitle =
-        inline(
-            vec![
-                text(law["law_num"].as_str().unwrap_or("")),
-                text(" · "),
-                code(law["revision_id"].as_str().unwrap_or("")),
-            ],
-        );
-    return stack(
-        vec![
-            page_title(PageTitleArgs {
-                title: law["title"].as_str().unwrap_or("").into(),
-                subtitle: Some(subtitle),
-            }).root,
-            cont_toc_root(
-                ContTocRootArgs {
-                    children: children(&law["root"]).into_iter().map(|c| build(law_id, c)).collect(),
-                },
-            ).root,
-        ],
-    );
 }
 
 fn find<'a>(n: &'a Json, path: &str) -> Option<&'a Json> {
@@ -1781,211 +2270,6 @@ fn descendant_decls(n: &Json, out: &mut Vec<String>) {
     }
 }
 
-fn view_article(d: &Rc<Data>, law_id: &str, law: &Json, path: &str) -> El {
-    let article = path.split('/').next().unwrap_or(path);
-    let Some(node) = find(&law["root"], article) else {
-        return note(&format!("{}: {path}", t("notFound")));
-    };
-
-    /// `inherited`: declarations of the nearest cited ancestor, shown for covered
-    /// elements.
-    fn render(d: &Rc<Data>, law_id: &str, n: &Json, inherited: &[String]) -> El {
-        let path = n.get("path").and_then(|p| p.as_str()).map(str::to_string);
-        let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
-        let own = own_decls(n);
-
-        // What the button reveals: own declarations, else the ancestor's, else the
-        // descendants'.
-        let decls: Vec<String> = if !own.is_empty() {
-            own.clone()
-        } else if status == "covered" {
-            inherited.to_vec()
-        } else {
-            let mut v = Vec::new();
-            descendant_decls(n, &mut v);
-            v
-        };
-        let (button, panel, anchor, id) = match &path {
-            Some(p) => {
-                let panel = cont_lean_panel(ContLeanPanelArgs {}).root;
-                let btn = input_provision_button(InputProvisionButtonArgs {
-                    status: status.clone(),
-                    count: own.len() as f64,
-                    path: p.clone(),
-                    label_lean: t("lean"),
-                    label_unencoded: t("none"),
-                }).root;
-                let filled = Rc::new(RefCell::new(false));
-                let (d2, panel2, decls2, p2) = (d.clone(), panel.clone(), decls.clone(), p.clone());
-                js::on(&btn, "click", move |_| {
-                    if !*filled.borrow() {
-                        *filled.borrow_mut() = true;
-                        if decls2.is_empty() {
-                            panel2
-                                .append_child(
-                                    &par(
-                                        vec![
-                                            text(&t("notYet")),
-                                            text(" "),
-                                            code(&format!("@[provision \"{p2}\"]")),
-                                        ],
-                                    ),
-                                )
-                                .unwrap();
-                        } else {
-                            for name in &decls2 {
-                                panel2.append_child(&decl_card(&d2, name)).unwrap();
-                            }
-                        }
-                    }
-                    let hidden_class = class_hidden(ClassHiddenArgs {}).value;
-                    js::set_hidden(&panel2, !panel2.class_list().contains(&hidden_class));
-                });
-                (
-                    Some(btn),
-                    Some(panel),
-                    Some(leaf_anchor(LeafAnchorArgs { href: law_href(law_id, Some(p)) }).root),
-                    Some(format!("p-{p}")),
-                )
-            },
-            None => (None, None, None, None),
-        };
-        let title = node_label(n);
-        let body_text =
-            n.get("text").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| link_terms(d, s));
-        let pass_down: Vec<String> = if own.is_empty() {
-            inherited.to_vec()
-        } else {
-            own.clone()
-        };
-        let kids = children(n).into_iter().map(|c| render(d, law_id, c, &pass_down)).collect();
-        return cont_statute_element(ContStatuteElementArgs {
-            status: status,
-            id: id,
-            button: button,
-            title: if title.is_empty() {
-                None
-            } else {
-                Some(title)
-            },
-            text: body_text,
-            anchor: anchor,
-            panel: panel,
-            children: kids,
-        }).root;
-    }
-
-    return stack(vec![page_title(PageTitleArgs {
-        title: law["title"].as_str().unwrap_or("").into(),
-        subtitle: Some(link(law["law_num"].as_str().unwrap_or(""), &law_href(law_id, None))),
-    }).root, render(d, law_id, node, &[])]);
-}
-
-// ---- declarations ---------------------------------------------------------------------------
-fn view_decl(d: &Data, name: &str) -> El {
-    let Some(decl) = d.decl(name) else {
-        return note(&format!("{}: {name}", t("notFound")));
-    };
-    let mut labels = Vec::new();
-    let mut values = Vec::new();
-    if d.amended.contains(name) || d.added.contains(name) {
-        labels.push(t("changesHere"));
-        values.push(text(&format!("{} — {}", if d.added.contains(name) {
-            t("added")
-        } else {
-            t("amended")
-        }, t("amendedNote"))));
-    }
-    if let Some(p) = &decl.provision {
-        labels.push(t("provision"));
-        values.push(provision_link(p));
-    }
-    if let Some(a) = &decl.applies {
-        labels.push(t("applies"));
-        values.push(application(d, a));
-    }
-    if let Some(term) = &decl.term {
-        labels.push(t("term"));
-        values.push(term_card(name, term, None, true));
-    }
-    labels.push(t("kind"));
-    let ir_pill = match (&decl.ir, &decl.ir_error) {
-        (Some(Decl::Function { .. }), _) => Some(leaf_pill(LeafPillArgs {
-            text: "function".into(),
-            title: None,
-        }).root),
-        (Some(Decl::Structure { .. }), _) => Some(leaf_pill(LeafPillArgs {
-            text: "structure".into(),
-            title: None,
-        }).root),
-        (Some(Decl::Enum { .. }), _) => Some(leaf_pill(LeafPillArgs {
-            text: "enum".into(),
-            title: None,
-        }).root),
-        (None, Some(e)) => Some(leaf_pill(LeafPillArgs {
-            text: t("noIr"),
-            title: Some(e.clone()),
-        }).root),
-        (None, None) => None,
-    };
-    values.push(inline([vec![text(&decl.kind), text(" ")], ir_pill.into_iter().collect()].concat()));
-    labels.push(t("module"));
-    values.push(code(&format!("{}{}", decl.module, decl.range.map(|(a, _)| format!(":{a}")).unwrap_or_default())));
-    let mut out = vec![page_title(PageTitleArgs {
-        title: String::new(),
-        subtitle: None,
-    }).root, cont_meta_grid(ContMetaGridArgs {
-        labels: labels,
-        values: values,
-    }).root];
-
-    // the title is code; replace the empty h1's text
-    if let Some(h1) = out[0].query_selector("h1").ok().flatten() {
-        h1.append_child(&code(name)).unwrap();
-    }
-    if let Some(doc) = &decl.doc {
-        out.push(par(vec![text(doc)]));
-    }
-    if matches!(decl.ir, Some(Decl::Function { .. })) {
-        out.push(par(vec![leaf_action_link(LeafActionLinkArgs {
-            text: t("openForm"),
-            href: form_href(name),
-        }).root]));
-    }
-    if let Some(e) = &decl.ir_error {
-        out.push(par(vec![text(&format!("{}: ", t("noIr"))), code(e)]));
-    }
-    let src = decl.source.clone().unwrap_or_else(|| decl.type_.clone());
-    out.push(
-        section(&t("source"), leaf_code_block(LeafCodeBlockArgs { children: link_lean(d, &src, name) }).root),
-    );
-    let used: Vec<String> = d.used_by.get(name).cloned().unwrap_or_default();
-    out.push(section(&t("graph"), leaf_dep_graph(LeafDepGraphArgs {
-        dep_labels: decl.deps.iter().map(|x| short(x).to_string()).collect(),
-        dep_hrefs: decl.deps.iter().map(|x| decl_href(x)).collect(),
-        center: short(name).to_string(),
-        center_href: decl_href(name),
-        used_labels: used.iter().map(|x| short(x).to_string()).collect(),
-        used_hrefs: used.iter().map(|x| decl_href(x)).collect(),
-    }).root));
-    let list = |names: &[String]| {
-        return cont_link_list(ContLinkListArgs {
-            hrefs: names.iter().map(|n| decl_href(n)).collect(),
-            texts: names.to_vec(),
-            notes: names.iter().map(|n| d.decl(n).and_then(term_text).unwrap_or_default()).collect(),
-            pill_texts: names.iter().map(|_| String::new()).collect(),
-            pill_hrefs: names.iter().map(|_| String::new()).collect(),
-        }).root;
-    };
-    if !decl.deps.is_empty() {
-        out.push(section(&t("deps"), list(&decl.deps)));
-    }
-    if !used.is_empty() {
-        out.push(section(&t("usedBy"), list(&used)));
-    }
-    return stack(out);
-}
-
 // ---- forms -------------------------------------------------------------------------------------
 type Setter = Rc<dyn Fn(Option<Value>)>;
 type Redraw = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
@@ -1999,14 +2283,6 @@ struct FormState {
 struct Asked {
     touched: RefCell<BTreeSet<String>>,
     show_all: Cell<bool>,
-}
-
-/// Is `inner` the input at `outer` or somewhere inside it?
-fn path_within(inner: &str, outer: &str) -> bool {
-    return inner
-        .strip_prefix(outer)
-        .map(|rest| rest.is_empty() || rest.starts_with(['.', '[', '?']))
-        .unwrap_or(false);
 }
 
 fn value_text(value: &Value) -> String {
@@ -2031,136 +2307,6 @@ fn value_text(value: &Value) -> String {
             fields.iter().map(|(name, value)| format!("{name}: {}", value_text(value))).collect::<Vec<_>>().join(", ")
         ),
     };
-}
-
-fn view_form(d: &Rc<Data>, name: &str) -> El {
-    let Some(decl) = d.decl(name) else {
-        return note(&format!("{}: {name}", t("notFound")));
-    };
-    let schema = match Interpreter::new(&d.export).form(name) {
-        Ok(s) => s,
-        Err(e) => {
-            return leaf_pre(LeafPreArgs { text: e.to_string() }).root
-        },
-    };
-    let state = Rc::new(FormState { inputs: RefCell::new(BTreeMap::new()) });
-    let asked = Rc::new(Asked::default());
-    let result_slot = stack(vec![]);
-    let fields = stack(vec![]);
-    let refresh: Rc<dyn Fn()> = {
-        let (d, state, result_slot, fields, name, asked) =
-            (d.clone(), state.clone(), result_slot.clone(), fields.clone(), name.to_string(), asked.clone());
-        Rc::new(move || {
-            let r = Interpreter::new(&d.export).evaluate(&name, &state.inputs.borrow());
-            result_slot.set_inner_html("");
-            let needed_class = class_needed(ClassNeededArgs {}).value;
-            match r {
-                Err(e) => result_slot
-                    .append_child(&leaf_pre(LeafPreArgs { text: e.to_string() }).root)
-                    .map(|_| ())
-                    .unwrap(),
-                Ok(ev) => {
-                    // Ask what can be asked now; keep what was answered in view; leave the rest out
-                    // until it is its turn.
-                    let next: Vec<String> = ev.next.iter().map(ToString::to_string).collect();
-                    let show_all = asked.show_all.get();
-                    let touched = asked.touched.borrow();
-                    if let Ok(list) = fields.query_selector_all("[data-path]") {
-                        for i in 0 .. list.length() {
-                            if let Some(el) = list.get(i).and_then(|n| n.dyn_into::<El>().ok()) {
-                                let p = el.get_attribute("data-path").unwrap_or_default();
-                                js::set_class(&el, &needed_class, next.contains(&p));
-                                let shown =
-                                    show_all || next.iter().chain(touched.iter()).any(|q| path_within(q, &p));
-                                js::set_hidden(&el, !shown);
-                            }
-                        }
-                    }
-                    let (state_s, title) = match &ev.value {
-                        Value::Bool(true) => ("true", t("true")),
-                        Value::Bool(false) => ("false", t("false")),
-                        Value::Unknown => ("unknown", t("unknownResult")),
-                        Value::None => ("na", t("notApplicable")),
-                        value => ("value", value_text(value)),
-                    };
-                    let mut lines = Vec::new();
-                    if state_s == "unknown" && !next.is_empty() {
-                        let mut parts = vec![text(&format!("{}: ", t("next")))];
-                        for (i, p) in next.iter().enumerate() {
-                            if i > 0 {
-                                parts.push(text(", "));
-                            }
-                            parts.push(code(p));
-                        }
-                        lines.push(inline(parts));
-                        let later = ev.needed.len().saturating_sub(next.len());
-                        if later > 0 {
-                            lines.push(text(&format!("+{later} {}", t("remaining"))));
-                        }
-                    }
-                    let mut parts = vec![text(&format!("{}: ", t("consulted")))];
-                    for (i, c) in ev.consulted.iter().enumerate() {
-                        if i > 0 {
-                            parts.push(text(", "));
-                        }
-                        parts.push(link(short(c), &decl_href(c)));
-                    }
-                    lines.push(inline(parts));
-                    result_slot.append_child(&leaf_result_box(LeafResultBoxArgs {
-                        state: state_s.into(),
-                        title: format!("{}: {title}", t("result")),
-                        lines: lines,
-                    }).root).unwrap();
-                },
-            }
-        })
-    };
-    for f in &schema {
-        let (state2, refresh2, pname) = (state.clone(), refresh.clone(), f.name.clone());
-        let set: Setter = Rc::new(move |v| {
-            match v {
-                Some(v) => state2.inputs.borrow_mut().insert(pname.clone(), v),
-                None => state2.inputs.borrow_mut().remove(&pname),
-            };
-            refresh2();
-        });
-        fields.append_child(&render_field(d, &asked, f, &f.name, set)).unwrap();
-    }
-    refresh();
-    let toggle = input_button(InputButtonArgs {
-        text: t("showAll"),
-        primary: false,
-    }).root;
-    {
-        let (asked, refresh, toggle2) = (asked.clone(), refresh.clone(), toggle.clone());
-        js::on(&toggle, "click", move |_| {
-            asked.show_all.set(!asked.show_all.get());
-            toggle2.set_text_content(Some(&t(if asked.show_all.get() {
-                "showAsked"
-            } else {
-                "showAll"
-            })));
-            refresh();
-        });
-    }
-    let mut out = vec![page_title(PageTitleArgs {
-        title: String::new(),
-        subtitle: decl.provision.as_ref().map(provision_link),
-    }).root];
-    if let Some(h1) = out[0].query_selector("h1").ok().flatten() {
-        h1.append_child(&code(name)).unwrap();
-    }
-    if let Some(doc) = &decl.doc {
-        out.push(par(vec![text(doc)]));
-    }
-    if let Some(term) = &decl.term {
-        out.push(term_card(name, term, None, true));
-    }
-    out.push(result_slot);
-    out.push(note(&t("formIntro")));
-    out.push(fields);
-    out.push(par(vec![toggle]));
-    return stack(out);
 }
 
 fn select(values: &[(&str, String)], unknown: bool, on_change: impl Fn(String) + 'static) -> El {
@@ -2515,262 +2661,6 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
 }
 
 // ---- MCP install ----------------------------------------------------------------------------------
-fn view_mcp() -> El {
-    let default_url =
-        format!("{}mcp", js::href_base().rsplit_once('/').map(|(a, _)| format!("{a}/")).unwrap_or_default());
-    let url = input_text(InputTextArgs {
-        kind: "url".into(),
-        placeholder: None,
-        value: Some(default_url),
-        size: 60.0,
-    }).root;
-    let links = par(vec![]);
-    let config = leaf_pre(LeafPreArgs { text: String::new() }).root;
-    let render: Rc<dyn Fn()> = {
-        let (url, links, config) = (url.clone(), links.clone(), config.clone());
-        Rc::new(move || {
-            let u = js::input_value(&url).trim().to_string();
-            let vscode = format!("vscode:mcp/install?{}", js_sys::encode_uri_component(&serde_json::json!({
-                "name": "horei",
-                "type": "http",
-                "url": u
-            }).to_string()));
-            let cursor =
-                format!(
-                    "cursor://anysphere.cursor-deeplink/mcp/install?name=horei&config={}",
-                    js::window().btoa(&serde_json::json!({
-                        "url": u
-                    }).to_string()).unwrap_or_default()
-                );
-            let claude_code = format!("claude mcp add --transport http horei {u}");
-            links.set_inner_html("");
-            for el in [leaf_action_link(LeafActionLinkArgs {
-                text: "VS Code".into(),
-                href: vscode,
-            }).root, text(" "), leaf_action_link(LeafActionLinkArgs {
-                text: "Cursor".into(),
-                href: cursor,
-            }).root, text(" "), code(&claude_code)] {
-                links.append_child(&el).unwrap();
-            }
-            config.set_text_content(Some(&serde_json::to_string_pretty(&serde_json::json!({
-                "mcpServers": {
-                    "horei": {
-                        "type": "http",
-                        "url": u
-                    }
-                }
-            })).unwrap()));
-        })
-    };
-    {
-        let render = render.clone();
-        js::on(&url, "input", move |_| render());
-    }
-    render();
-    let local = serde_json::to_string_pretty(&serde_json::json!({
-        "mcpServers": {
-            "horei": {
-                "command": "horei-server",
-                "args":["--data", "/path/to/site/data", "mcp-stdio"]
-            }
-        }
-    })).unwrap();
-    return stack(
-        vec![
-            page_title(PageTitleArgs {
-                title: t("mcp"),
-                subtitle: None,
-            }).root,
-            par(vec![text(&t("mcpIntro"))]),
-            section(&t("mcpHosted"), stack(vec![par(vec![leaf_labelled(LeafLabelledArgs {
-                label: t("mcpUrl"),
-                control: url,
-            }).root]), links, note(&t("mcpClaudeDesktop")), note(&t("mcpOther")), config])),
-            section(
-                &t("mcpLocal"),
-                stack(
-                    vec![
-                        note(&t("mcpLocalIntro")),
-                        leaf_pre(
-                            LeafPreArgs {
-                                text: "nix build .#horei   # or: cargo build -p horei-server\ncargo run -p horei -- site    # writes site/data\nhorei-server --data site/data mcp-stdio".into(),
-                            },
-                        ).root,
-                        leaf_pre(LeafPreArgs { text: local }).root,
-                    ],
-                ),
-            ),
-        ],
-    );
-}
-
-// ---- assistant --------------------------------------------------------------------------------------
-/// Tools the browser assistant can call, implemented over the loaded data.
-fn tool_call(d: &Data, name: &str, input: &Json) -> Result<Json, String> {
-    let prov = |x: &horei_api::DeclExport| {
-        return x.provision.as_ref().map(|p| serde_json::json!({
-            "law_id": p.instrument.law_id,
-            "path": p.path()
-        }));
-    };
-    let laws = d.laws.borrow();
-    return match name {
-        "list_laws" => Ok(d.index.get("instruments").cloned().unwrap_or(Json::Null)),
-        "list_rules" => Ok(
-            Json::Array(
-                d
-                    .export
-                    .decls
-                    .iter()
-                    .filter(|x| matches!(x.ir, Some(Decl::Function { .. })))
-                    .map(|x| serde_json::json!({
-                        "name": x.name,
-                        "provision": prov(x),
-                        "term": x.term,
-                        "doc": x.doc
-                    }))
-                    .collect(),
-            ),
-        ),
-        "search" => {
-            let q = input.get("query").and_then(|q| q.as_str()).unwrap_or("").to_lowercase();
-            let limit = input.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
-            let mut hits = Vec::new();
-            if q.trim().is_empty() {
-                return Ok(Json::Array(hits));
-            }
-            for x in &d.export.decls {
-                let mut fields = vec![x.name.clone()];
-                if let Some(term) = &x.term {
-                    fields.push(term.source.clone());
-                    fields.extend(term.translations.iter().map(|(_, s)| s.clone()));
-                }
-                if let Some(doc) = &x.doc {
-                    fields.push(doc.clone());
-                }
-                if let Some(f) = fields.iter().find(|f| f.to_lowercase().contains(&q)) {
-                    hits.push(serde_json::json!({
-                        "kind": "declaration",
-                        "name": x.name,
-                        "provision": prov(x),
-                        "snippet": f
-                    }));
-                }
-            }
-
-            fn walk(n: &Json, law_id: &str, q: &str, hits: &mut Vec<Json>, limit: usize) {
-                if hits.len() >= limit {
-                    return;
-                }
-                for k in ["title", "caption", "text"] {
-                    if let Some(s) = n.get(k).and_then(|v| v.as_str()) {
-                        if s.to_lowercase().contains(q) {
-                            if let Some(p) = n.get("path").and_then(|p| p.as_str()) {
-                                hits.push(serde_json::json!({
-                                    "kind": "provision",
-                                    "law_id": law_id,
-                                    "path": p,
-                                    "snippet": s,
-                                    "status": n.get("status"),
-                                    "decls": n.get("decls"),
-                                    "link": format !("#/law/{law_id}/{p}")
-                                }));
-                            }
-                            break;
-                        }
-                    }
-                }
-                for c in children(n) {
-                    walk(c, law_id, q, hits, limit);
-                }
-            }
-
-            for (id, l) in laws.iter() {
-                walk(&l["root"], id, &q, &mut hits, limit);
-            }
-            hits.truncate(limit);
-            Ok(Json::Array(hits))
-        },
-        "get_provision" => {
-            let law_id = input.get("law_id").and_then(|q| q.as_str()).unwrap_or("");
-            let path = input.get("path").and_then(|q| q.as_str()).unwrap_or("");
-            let depth = input.get("depth").and_then(|l| l.as_u64()).unwrap_or(2) as usize;
-            let law = laws.get(law_id).ok_or_else(|| format!("unknown law {law_id}; see list_laws"))?;
-            let node = find(&law["root"], path).ok_or_else(|| format!("no element {path} in {law_id}"))?;
-
-            fn trim(n: &Json, depth: usize) -> Json {
-                let mut o = n.clone();
-                if let Some(obj) = o.as_object_mut() {
-                    if depth == 0 {
-                        obj.remove("children");
-                    } else if let Some(cs) = obj.get("children").and_then(|c| c.as_array()).cloned() {
-                        obj.insert(
-                            "children".into(),
-                            Json::Array(cs.iter().map(|c| trim(c, depth - 1)).collect()),
-                        );
-                    }
-                }
-                return o;
-            }
-
-            let declarations: Vec<Json> =
-                d
-                    .export
-                    .decls
-                    .iter()
-                    .filter(
-                        |x| x
-                            .provision
-                            .as_ref()
-                            .map(|p| p.instrument.law_id == law_id && p.path() == path)
-                            .unwrap_or(false),
-                    )
-                    .map(|x| serde_json::json!({
-                        "name": x.name,
-                        "kind": x.kind,
-                        "term": x.term,
-                        "doc": x.doc,
-                        "evaluable": matches !(x.ir, Some(Decl::Function { .. }))
-                    }))
-                    .collect();
-            Ok(serde_json::json!({
-                "law_id": law_id,
-                "title": law["title"],
-                "revision_id": law["revision_id"],
-                "element": trim(node, depth),
-                "declarations": declarations,
-                "link": format !("#/law/{law_id}/{path}")
-            }))
-        },
-        "get_declaration" => {
-            let name = input.get("name").and_then(|q| q.as_str()).unwrap_or("");
-            let x = d.decl(name).ok_or_else(|| format!("unknown declaration {name}; use search"))?;
-            let mut v = serde_json::to_value(x).map_err(|e| e.to_string())?;
-            v["usedBy"] = serde_json::json!(d.used_by.get(name).cloned().unwrap_or_default());
-            v["citation"] = prov(x).unwrap_or(Json::Null);
-            v["link"] = Json::String(decl_href(name));
-            Ok(v)
-        },
-        "get_form" => {
-            let rule = input.get("rule").and_then(|q| q.as_str()).unwrap_or("");
-            Interpreter::new(&d.export).form(rule).map(|f| serde_json::json!(f)).map_err(|e| e.to_string())
-        },
-        "evaluate" => {
-            let rule = input.get("rule").and_then(|q| q.as_str()).unwrap_or("");
-            let inputs: BTreeMap<String, Value> =
-                serde_json::from_value(
-                    input.get("inputs").cloned().unwrap_or(serde_json::json!({ })),
-                ).map_err(|e| format!("inputs: {e}"))?;
-            Interpreter::new(&d.export)
-                .evaluate(rule, &inputs)
-                .map(|r| serde_json::json!(r))
-                .map_err(|e| e.to_string())
-        },
-        _ => Err(format!("unknown tool {name}")),
-    };
-}
-
 fn view_ai(d: &Rc<Data>) -> El {
     let key = input_text(InputTextArgs {
         kind: "password".into(),
@@ -2785,7 +2675,14 @@ fn view_ai(d: &Rc<Data>) -> El {
         unknown_label: None,
     }).root;
     if let Some(m) = js::session_get("anthropic-model") {
-        js::set_input_value(&model, &m);
+        let (el, v): (&El, &str) = (&model, &m);
+        if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+            i.set_value(v);
+        } else if let Some(s) = el.dyn_ref::<web_sys::HtmlSelectElement>() {
+            s.set_value(v);
+        } else if let Some(t) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+            t.set_value(v);
+        }
     }
     let log = stack(vec![]);
     js::set_class(&log, &class_chat_log(ClassChatLogArgs {}).value, true);
@@ -2839,7 +2736,176 @@ Answer from the tools, not from memory: search or get_provision for statute text
     let call_tool =
         Closure::<dyn FnMut(String, String) -> Result<String, JsValue>>::new(move |name: String, input: String| {
             let input: Json = serde_json::from_str(&input).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            return tool_call(&d2, &name, &input).map(|v| v.to_string()).map_err(|e| JsValue::from_str(&e));
+            let result = (|| -> Result<Json, String> {
+                let d: &Data = &d2;
+                let name: &str = &name;
+                let input: &Json = &input;
+                let prov = |x: &horei_api::DeclExport| {
+                    return x.provision.as_ref().map(|p| serde_json::json!({
+                        "law_id": p.instrument.law_id,
+                        "path": p.path()
+                    }));
+                };
+                let laws = d.laws.borrow();
+                return match name {
+                    "list_laws" => Ok(d.index.get("instruments").cloned().unwrap_or(Json::Null)),
+                    "list_rules" => Ok(
+                        Json::Array(
+                            d
+                                .export
+                                .decls
+                                .iter()
+                                .filter(|x| matches!(x.ir, Some(Decl::Function { .. })))
+                                .map(|x| serde_json::json!({
+                                    "name": x.name,
+                                    "provision": prov(x),
+                                    "term": x.term,
+                                    "doc": x.doc
+                                }))
+                                .collect(),
+                        ),
+                    ),
+                    "search" => {
+                        let q = input.get("query").and_then(|q| q.as_str()).unwrap_or("").to_lowercase();
+                        let limit = input.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
+                        let mut hits = Vec::new();
+                        if q.trim().is_empty() {
+                            return Ok(Json::Array(hits));
+                        }
+                        for x in &d.export.decls {
+                            let mut fields = vec![x.name.clone()];
+                            if let Some(term) = &x.term {
+                                fields.push(term.source.clone());
+                                fields.extend(term.translations.iter().map(|(_, s)| s.clone()));
+                            }
+                            if let Some(doc) = &x.doc {
+                                fields.push(doc.clone());
+                            }
+                            if let Some(f) = fields.iter().find(|f| f.to_lowercase().contains(&q)) {
+                                hits.push(serde_json::json!({
+                                    "kind": "declaration",
+                                    "name": x.name,
+                                    "provision": prov(x),
+                                    "snippet": f
+                                }));
+                            }
+                        }
+
+                        fn walk(n: &Json, law_id: &str, q: &str, hits: &mut Vec<Json>, limit: usize) {
+                            if hits.len() >= limit {
+                                return;
+                            }
+                            for k in ["title", "caption", "text"] {
+                                if let Some(s) = n.get(k).and_then(|v| v.as_str()) {
+                                    if s.to_lowercase().contains(q) {
+                                        if let Some(p) = n.get("path").and_then(|p| p.as_str()) {
+                                            hits.push(serde_json::json!({
+                                                "kind": "provision",
+                                                "law_id": law_id,
+                                                "path": p,
+                                                "snippet": s,
+                                                "status": n.get("status"),
+                                                "decls": n.get("decls"),
+                                                "link": format !("#/law/{law_id}/{p}")
+                                            }));
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            for c in children(n) {
+                                walk(c, law_id, q, hits, limit);
+                            }
+                        }
+
+                        for (id, l) in laws.iter() {
+                            walk(&l["root"], id, &q, &mut hits, limit);
+                        }
+                        hits.truncate(limit);
+                        Ok(Json::Array(hits))
+                    },
+                    "get_provision" => {
+                        let law_id = input.get("law_id").and_then(|q| q.as_str()).unwrap_or("");
+                        let path = input.get("path").and_then(|q| q.as_str()).unwrap_or("");
+                        let depth = input.get("depth").and_then(|l| l.as_u64()).unwrap_or(2) as usize;
+                        let law = laws.get(law_id).ok_or_else(|| format!("unknown law {law_id}; see list_laws"))?;
+                        let node = find(&law["root"], path).ok_or_else(|| format!("no element {path} in {law_id}"))?;
+
+                        fn trim(n: &Json, depth: usize) -> Json {
+                            let mut o = n.clone();
+                            if let Some(obj) = o.as_object_mut() {
+                                if depth == 0 {
+                                    obj.remove("children");
+                                } else if let Some(cs) = obj.get("children").and_then(|c| c.as_array()).cloned() {
+                                    obj.insert(
+                                        "children".into(),
+                                        Json::Array(cs.iter().map(|c| trim(c, depth - 1)).collect()),
+                                    );
+                                }
+                            }
+                            return o;
+                        }
+
+                        let declarations: Vec<Json> =
+                            d
+                                .export
+                                .decls
+                                .iter()
+                                .filter(
+                                    |x| x
+                                        .provision
+                                        .as_ref()
+                                        .map(|p| p.instrument.law_id == law_id && p.path() == path)
+                                        .unwrap_or(false),
+                                )
+                                .map(|x| serde_json::json!({
+                                    "name": x.name,
+                                    "kind": x.kind,
+                                    "term": x.term,
+                                    "doc": x.doc,
+                                    "evaluable": matches !(x.ir, Some(Decl::Function { .. }))
+                                }))
+                                .collect();
+                        Ok(serde_json::json!({
+                            "law_id": law_id,
+                            "title": law["title"],
+                            "revision_id": law["revision_id"],
+                            "element": trim(node, depth),
+                            "declarations": declarations,
+                            "link": format !("#/law/{law_id}/{path}")
+                        }))
+                    },
+                    "get_declaration" => {
+                        let name = input.get("name").and_then(|q| q.as_str()).unwrap_or("");
+                        let x = d.decl(name).ok_or_else(|| format!("unknown declaration {name}; use search"))?;
+                        let mut v = serde_json::to_value(x).map_err(|e| e.to_string())?;
+                        v["usedBy"] = serde_json::json!(d.used_by.get(name).cloned().unwrap_or_default());
+                        v["citation"] = prov(x).unwrap_or(Json::Null);
+                        v["link"] = Json::String(decl_href(name));
+                        Ok(v)
+                    },
+                    "get_form" => {
+                        let rule = input.get("rule").and_then(|q| q.as_str()).unwrap_or("");
+                        Interpreter::new(&d.export)
+                            .form(rule)
+                            .map(|f| serde_json::json!(f))
+                            .map_err(|e| e.to_string())
+                    },
+                    "evaluate" => {
+                        let rule = input.get("rule").and_then(|q| q.as_str()).unwrap_or("");
+                        let inputs: BTreeMap<String, Value> =
+                            serde_json::from_value(
+                                input.get("inputs").cloned().unwrap_or(serde_json::json!({ })),
+                            ).map_err(|e| format!("inputs: {e}"))?;
+                        Interpreter::new(&d.export)
+                            .evaluate(rule, &inputs)
+                            .map(|r| serde_json::json!(r))
+                            .map_err(|e| e.to_string())
+                    },
+                    _ => Err(format!("unknown tool {name}")),
+                };
+            })();
+            return result.map(|v| v.to_string()).map_err(|e| JsValue::from_str(&e));
         });
     let make_message = Closure::<dyn FnMut(String, String) -> El>::new(|role: String, body_text: String| {
         let body = text(&body_text);
@@ -2872,7 +2938,21 @@ Answer from the tools, not from memory: search or get_provision for statute text
         js::js_set(&opts, k, v);
     }
     js::js_set(&opts, "system", JsValue::from_str(&system));
-    js::js_set(&opts, "tools", JsValue::from_str(TOOL_DEFS));
+    js::js_set(
+        &opts,
+        "tools",
+        JsValue::from_str(
+            r#"[
+ {"name":"list_laws","description":"Laws in the corpus with e-Gov IDs, pinned revision and how many elements are encoded.","input_schema":{"type":"object","properties":{}}},
+ {"name":"list_rules","description":"Rules that can be evaluated: name, provision cited, term and translations.","input_schema":{"type":"object","properties":{}}},
+ {"name":"search","description":"Search statute text (titles, captions, sentences) and declarations (names, terms, translations, docstrings). Returns provisions with citation paths and declarations with names.","input_schema":{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer","default":20}}}},
+ {"name":"get_provision","description":"One element of a law by citation path (e.g. law_id 356AC0000000059, path 52_61_5/1/1/3): its text, children, and the declarations that encode it.","input_schema":{"type":"object","required":["law_id","path"],"properties":{"law_id":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer","default":2}}}},
+ {"name":"get_declaration","description":"A Lean declaration by full name: citation, term, docstring, Lean source, IR, dependencies and the declarations using it.","input_schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}},
+ {"name":"get_form","description":"The inputs a rule needs, as a tree of typed fields with docstrings. A field's `fact` (owning structure and field) identifies the question across rules; its `terms` are the terms that input alone decides, with status and citation.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"}}}},
+ {"name":"evaluate","description":"Evaluate a rule. Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":\"5\"}, {\"int\":\"-2\"}, {\"rat\":\"1/20\"} or {\"rat\":\"0.05\"}, {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, {\"ctor\":{\"ty\":T,\"name\":N,\"args\":[V,...]}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Numeric strings are arbitrary precision and exact; outputs always use them. Legacy small JSON numbers are accepted as numeric inputs. Omit a parameter or field, or pass \"unknown\", for inputs you do not know; the result is then unknown and lists the inputs that still matter under \"needed\", and under \"next\" the ones to ask now (the rest wait on those answers). Unknown means more information is needed: never treat it as false, zero or none. A top-level none is a known absence of a result (N/A) when the function's legal definition specifies that meaning. Qualify N/A as being under the selected encoded rules, especially when relevant law is not encoded yet.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"},"inputs":{"type":"object","additionalProperties":true}}}}
+]"#,
+        ),
+    );
     js::js_set(&opts, "callTool", call_tool.as_ref().clone());
     js::js_set(&opts, "makeMessage", make_message.as_ref().clone());
     js::js_set(&opts, "makeToolNote", make_tool_note.as_ref().clone());
@@ -2893,17 +2973,6 @@ Answer from the tools, not from memory: search or get_provision for statute text
         subtitle: None,
     }).root, note(&t("aiIntro")), chat]);
 }
-
-const TOOL_DEFS: &str =
-    r#"[
- {"name":"list_laws","description":"Laws in the corpus with e-Gov IDs, pinned revision and how many elements are encoded.","input_schema":{"type":"object","properties":{}}},
- {"name":"list_rules","description":"Rules that can be evaluated: name, provision cited, term and translations.","input_schema":{"type":"object","properties":{}}},
- {"name":"search","description":"Search statute text (titles, captions, sentences) and declarations (names, terms, translations, docstrings). Returns provisions with citation paths and declarations with names.","input_schema":{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer","default":20}}}},
- {"name":"get_provision","description":"One element of a law by citation path (e.g. law_id 356AC0000000059, path 52_61_5/1/1/3): its text, children, and the declarations that encode it.","input_schema":{"type":"object","required":["law_id","path"],"properties":{"law_id":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer","default":2}}}},
- {"name":"get_declaration","description":"A Lean declaration by full name: citation, term, docstring, Lean source, IR, dependencies and the declarations using it.","input_schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}},
- {"name":"get_form","description":"The inputs a rule needs, as a tree of typed fields with docstrings. A field's `fact` (owning structure and field) identifies the question across rules; its `terms` are the terms that input alone decides, with status and citation.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"}}}},
- {"name":"evaluate","description":"Evaluate a rule. Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":\"5\"}, {\"int\":\"-2\"}, {\"rat\":\"1/20\"} or {\"rat\":\"0.05\"}, {\"date\":{\"year\":2026,\"month\":12,\"day\":4}}, \"none\", {\"some\":V}, {\"list\":[V,...]}, {\"ctor\":{\"ty\":T,\"name\":N,\"args\":[V,...]}}, {\"record\":{\"ty\":T,\"fields\":{F:V,...}}}. Numeric strings are arbitrary precision and exact; outputs always use them. Legacy small JSON numbers are accepted as numeric inputs. Omit a parameter or field, or pass \"unknown\", for inputs you do not know; the result is then unknown and lists the inputs that still matter under \"needed\", and under \"next\" the ones to ask now (the rest wait on those answers). Unknown means more information is needed: never treat it as false, zero or none. A top-level none is a known absence of a result (N/A) when the function's legal definition specifies that meaning. Qualify N/A as being under the selected encoded rules, especially when relevant law is not encoded yet.","input_schema":{"type":"object","required":["rule"],"properties":{"rule":{"type":"string"},"inputs":{"type":"object","additionalProperties":true}}}}
-]"#;
 
 #[cfg(test)]
 mod result_tests {

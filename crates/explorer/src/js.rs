@@ -62,29 +62,21 @@ pub fn js_present(name: &str, args: &js_sys::Object) -> JsValue {
     return f.call1(&pres, args).unwrap_or_else(|e| panic!("presentation.{name} threw: {e:?}"));
 }
 
-type Listener = Closure<dyn FnMut(web_sys::Event)>;
+pub type Listener = Closure<dyn FnMut(web_sys::Event)>;
 
 thread_local!{
     /// Closures attached during the current page; dropped when the page changes.
-    static PAGE_CLOSURES: RefCell<Vec<Listener>> = const {
+    pub static PAGE_CLOSURES: RefCell<Vec<Listener>> = const {
         RefCell::new(Vec::new())
     };
-    static LAST_PAGE_CLOSURES: RefCell<Vec<Listener>> = const {
+    pub static LAST_PAGE_CLOSURES: RefCell<Vec<Listener>> = const {
         RefCell::new(Vec::new())
     };
 
     /// Closures that live as long as the app.
-    static APP_CLOSURES: RefCell<Vec<Listener>> = const {
+    pub static APP_CLOSURES: RefCell<Vec<Listener>> = const {
         RefCell::new(Vec::new())
     };
-}
-
-pub fn clear_page_closures() {
-    // The previous page's closures outlive it by one page: a control that navigates
-    // is still running its handler, and may get one more event (a date input reports
-    // a change as it is removed).
-    let old = PAGE_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    LAST_PAGE_CLOSURES.with(|c| *c.borrow_mut() = old);
 }
 
 /// Attach a listener whose closure lives until the next page.
@@ -92,13 +84,6 @@ pub fn on(target: &El, event: &str, f: impl FnMut(web_sys::Event) + 'static) {
     let c = Listener::new(f);
     target.add_event_listener_with_callback(event, c.as_ref().unchecked_ref()).expect("listener");
     PAGE_CLOSURES.with(|v| v.borrow_mut().push(c));
-}
-
-/// Attach a listener for the lifetime of the app (e.g. hashchange).
-pub fn on_app(target: &web_sys::EventTarget, event: &str, f: impl FnMut(web_sys::Event) + 'static) {
-    let c = Listener::new(f);
-    target.add_event_listener_with_callback(event, c.as_ref().unchecked_ref()).expect("listener");
-    APP_CLOSURES.with(|v| v.borrow_mut().push(c));
 }
 
 pub fn input_value(el: &El) -> String {
@@ -112,16 +97,6 @@ pub fn input_value(el: &El) -> String {
         return t.value();
     }
     return String::new();
-}
-
-pub fn set_input_value(el: &El, v: &str) {
-    if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
-        i.set_value(v);
-    } else if let Some(s) = el.dyn_ref::<web_sys::HtmlSelectElement>() {
-        s.set_value(v);
-    } else if let Some(t) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
-        t.set_value(v);
-    }
 }
 
 pub fn set_hidden(el: &El, hidden: bool) {
@@ -139,19 +114,6 @@ pub fn set_class(el: &El, class: &str, on: bool) {
     } else {
         el.class_list().remove_1(class)
     };
-}
-
-pub fn text_node(s: &str) -> El {
-    // A span so everything the app passes around is an Element.
-    return style_export::leaf_text(style_export::LeafTextArgs { text: s.to_string() }).root;
-}
-
-/// Wait `ms` milliseconds.
-pub async fn sleep_ms(ms: i32) {
-    let p = js_sys::Promise::new(&mut |resolve, _| {
-        window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).expect("setTimeout");
-    });
-    wasm_bindgen_futures::JsFuture::from(p).await.expect("a timer promise only resolves");
 }
 
 /// An error from JS (or our own string errors) as readable text.
@@ -181,12 +143,4 @@ pub fn session_get(key: &str) -> Option<String> {
 
 pub fn locale_en() -> bool {
     return window().navigator().language().map(|l| l.to_lowercase().starts_with("en")).unwrap_or(false);
-}
-
-pub fn hash() -> String {
-    return window().location().hash().unwrap_or_default();
-}
-
-pub fn href_base() -> String {
-    return window().location().href().unwrap_or_default().split('#').next().unwrap_or("").to_string();
 }
