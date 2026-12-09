@@ -1,70 +1,15 @@
-use std::{
-    fmt::Write as _,
-    path::Path,
+use {
+    Ty::*,
+    std::{
+        fmt::Write as _,
+        path::Path,
+    },
 };
 
-#[derive(Clone, Copy)]
-enum Ty {
-    Str,
-    OptStr,
-    Bool,
-    Num,
-    El,
-    OptEl,
-    ArrEl,
-    Arr2El,
-    ArrStr,
-}
-
-impl Ty {
-    fn rust(self) -> &'static str {
-        return match self {
-            Ty::Str => "String",
-            Ty::OptStr => "Option<String>",
-            Ty::Bool => "bool",
-            Ty::Num => "f64",
-            Ty::El => "El",
-            Ty::OptEl => "Option<El>",
-            Ty::ArrEl => "Vec<El>",
-            Ty::Arr2El => "Vec<Vec<El>>",
-            Ty::ArrStr => "Vec<String>",
-        };
-    }
-
-    fn ts(self) -> (&'static str, bool) {
-        return match self {
-            Ty::Str => ("string", false),
-            Ty::OptStr => ("string", true),
-            Ty::Bool => ("boolean", false),
-            Ty::Num => ("number", false),
-            Ty::El => ("HTMLElement", false),
-            Ty::OptEl => ("HTMLElement", true),
-            Ty::ArrEl => ("HTMLElement[]", false),
-            Ty::Arr2El => ("HTMLElement[][]", false),
-            Ty::ArrStr => ("string[]", false),
-        };
-    }
-}
-
 struct Func {
-    name: &'static str,
     args: &'static [(&'static str, Ty)],
+    name: &'static str,
     rets: &'static [(&'static str, Ty)],
-}
-
-use Ty::*;
-
-fn snake(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        if c.is_uppercase() {
-            out.push('_');
-            out.extend(c.to_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    return out;
 }
 
 fn main() {
@@ -215,4 +160,60 @@ fn main() {
         let _ = std::fs::write(&site, &ts);
     }
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+fn snake(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_uppercase() {
+            out.push('_');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    return out;
+}
+
+#[derive(Clone, Copy)]
+enum Ty {
+    Arr2El,
+    ArrEl,
+    ArrStr,
+    Bool,
+    El,
+    Num,
+    OptEl,
+    OptStr,
+    Str,
+}
+
+impl Ty {
+    fn rust(self) -> &'static str {
+        return match self {
+            Ty::Str => "String",
+            Ty::OptStr => "Option<String>",
+            Ty::Bool => "bool",
+            Ty::Num => "f64",
+            Ty::El => "El",
+            Ty::OptEl => "Option<El>",
+            Ty::ArrEl => "Vec<El>",
+            Ty::Arr2El => "Vec<Vec<El>>",
+            Ty::ArrStr => "Vec<String>",
+        };
+    }
+
+    fn ts(self) -> (&'static str, bool) {
+        return match self {
+            Ty::Str => ("string", false),
+            Ty::OptStr => ("string", true),
+            Ty::Bool => ("boolean", false),
+            Ty::Num => ("number", false),
+            Ty::El => ("HTMLElement", false),
+            Ty::OptEl => ("HTMLElement", true),
+            Ty::ArrEl => ("HTMLElement[]", false),
+            Ty::Arr2El => ("HTMLElement[][]", false),
+            Ty::ArrStr => ("string[]", false),
+        };
+    }
 }

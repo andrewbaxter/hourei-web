@@ -20,15 +20,8 @@ use {
     super::*,
 };
 
-fn tempdir(name: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("horei-content-{name}-{}", std::process::id()));
-    match std::fs::remove_dir_all(&p) {
-        Ok(()) => { },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => { },
-        Err(e) => panic!("clearing {}: {e}", p.display()),
-    }
-    std::fs::create_dir_all(&p).unwrap();
-    return p;
+async fn body(r: http::Response<htwrap::htserve::responses::Body>) -> Vec<u8> {
+    return r.into_body().collect().await.unwrap().to_bytes().to_vec();
 }
 
 fn content_data(out: &Path) {
@@ -57,19 +50,6 @@ fn content_data(out: &Path) {
         "0";
         2000
     ].join(",")));
-}
-
-struct FakeGcs(std::process::Child);
-
-impl Drop for FakeGcs {
-    fn drop(&mut self) {
-        if let Err(e) = self.0.kill() {
-            eprintln!("stopping fake-gcs-server: {e}");
-        }
-        if let Err(e) = self.0.wait() {
-            eprintln!("waiting for fake-gcs-server: {e}");
-        }
-    }
 }
 
 fn fake_gcs(root: &Path) -> (FakeGcs, String) {
@@ -102,8 +82,17 @@ fn fake_gcs(root: &Path) -> (FakeGcs, String) {
     panic!("fake-gcs-server never listened on {port}");
 }
 
-async fn body(r: http::Response<htwrap::htserve::responses::Body>) -> Vec<u8> {
-    return r.into_body().collect().await.unwrap().to_bytes().to_vec();
+struct FakeGcs(std::process::Child);
+
+impl Drop for FakeGcs {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.kill() {
+            eprintln!("stopping fake-gcs-server: {e}");
+        }
+        if let Err(e) = self.0.wait() {
+            eprintln!("waiting for fake-gcs-server: {e}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -233,4 +222,15 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     let missing = Content::new(Store::parse("gs://no-such-bucket").unwrap());
     let e = missing.start().await.unwrap_err();
     assert!(format!("{e:#}").contains("no-such-bucket"), "{e:#}");
+}
+
+fn tempdir(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("horei-content-{name}-{}", std::process::id()));
+    match std::fs::remove_dir_all(&p) {
+        Ok(()) => { },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => { },
+        Err(e) => panic!("clearing {}: {e}", p.display()),
+    }
+    std::fs::create_dir_all(&p).unwrap();
+    return p;
 }

@@ -82,48 +82,6 @@ resource!{
     }
 }
 
-impl PushedImageRegistration {
-    async fn auth_flags(&self, prefix: &str, insecure: bool) -> Result<Vec<String>, OpError> {
-        let mut flags = Vec::new();
-        if insecure {
-            flags.push(format!("{prefix}tls-verify=false"));
-        }
-        if let Some(t) = &self.tokens {
-            let token = t.0.clone();
-            flags.push(format!("{prefix}creds"));
-            flags.push(format!("oauth2accesstoken:{token}"));
-        }
-        return Ok(flags);
-    }
-
-    async fn digest(&self, tagged: &str, insecure: bool) -> Result<String, String> {
-        let mut args = vec!["inspect".to_string(), "--format".into(), "{{.Digest}}".into()];
-        args.extend(self.auth_flags("--", insecure).await.map_err(|e| e.to_string())?);
-        args.push(format!("docker://{tagged}"));
-        let out = skopeo(&args).await?;
-        let digest = out.trim();
-        if !digest.starts_with("sha256:") {
-            return Err(format!("skopeo inspect returned no digest: {out}"));
-        }
-        return Ok(digest.to_string());
-    }
-}
-
-pub fn tag_for(archive: &str) -> String {
-    let base =
-        std::path::Path::new(archive).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-    if archive.starts_with("/nix/store/") {
-        if let Some(hash) = base.split('-').next().filter(|h| h.len() == 32) {
-            return hash.to_string();
-        }
-    }
-
-    use sha2::Digest;
-
-    let h = sha2::Sha256::digest(archive.as_bytes());
-    return h.iter().take(16).map(|b| format!("{b:02x}")).collect();
-}
-
 async fn skopeo(args: &[String]) -> Result<String, String> {
     let tmp = std::env::temp_dir();
     let out =
@@ -152,4 +110,46 @@ async fn skopeo(args: &[String]) -> Result<String, String> {
         );
     }
     return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+}
+
+pub fn tag_for(archive: &str) -> String {
+    let base =
+        std::path::Path::new(archive).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    if archive.starts_with("/nix/store/") {
+        if let Some(hash) = base.split('-').next().filter(|h| h.len() == 32) {
+            return hash.to_string();
+        }
+    }
+
+    use sha2::Digest;
+
+    let h = sha2::Sha256::digest(archive.as_bytes());
+    return h.iter().take(16).map(|b| format!("{b:02x}")).collect();
+}
+
+impl PushedImageRegistration {
+    async fn auth_flags(&self, prefix: &str, insecure: bool) -> Result<Vec<String>, OpError> {
+        let mut flags = Vec::new();
+        if insecure {
+            flags.push(format!("{prefix}tls-verify=false"));
+        }
+        if let Some(t) = &self.tokens {
+            let token = t.0.clone();
+            flags.push(format!("{prefix}creds"));
+            flags.push(format!("oauth2accesstoken:{token}"));
+        }
+        return Ok(flags);
+    }
+
+    async fn digest(&self, tagged: &str, insecure: bool) -> Result<String, String> {
+        let mut args = vec!["inspect".to_string(), "--format".into(), "{{.Digest}}".into()];
+        args.extend(self.auth_flags("--", insecure).await.map_err(|e| e.to_string())?);
+        args.push(format!("docker://{tagged}"));
+        let out = skopeo(&args).await?;
+        let digest = out.trim();
+        if !digest.starts_with("sha256:") {
+            return Err(format!("skopeo inspect returned no digest: {out}"));
+        }
+        return Ok(digest.to_string());
+    }
 }

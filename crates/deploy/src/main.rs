@@ -7,8 +7,6 @@ mod nix;
 #[cfg(test)]
 mod tests;
 
-exterra_adastra::import!(pub google);
-
 use {
     adastra::{
         Options,
@@ -47,6 +45,9 @@ use {
     },
 };
 
+exterra_adastra::import!(pub google);
+
+//# genemichaels-norm-skip
 #[derive(Parser)]
 #[command(name = "horei-deploy", about = "Deploy the Horei explorer and MCP server to Cloud Run")]
 struct Cli {
@@ -88,6 +89,7 @@ struct Cli {
     cmd: Cmd,
 }
 
+//# genemichaels-norm-skip
 #[derive(Subcommand)]
 enum Cmd {
     Apply,
@@ -104,21 +106,6 @@ enum Cmd {
     Unlock,
     Sanitize,
     Url,
-}
-
-#[allow(clippy::large_enum_variant)]
-enum Store {
-    File(FileStore),
-    Gcs(gcs::Bucket, String, adastra::gcs::GcsStore),
-}
-
-impl Store {
-    async fn load_state(&self) -> Result<State> {
-        return Ok(match self {
-            Store::File(s) => s.load().await?.0,
-            Store::Gcs(_, _, s) => s.load().await?.0,
-        });
-    }
 }
 
 #[tokio::main]
@@ -357,4 +344,19 @@ async fn sanitize(store: &Store, registry: &Registry, local: Option<&Path>) -> R
         eprintln!("sanitized state: {}", bucket.describe(&key));
     }
     return Ok(());
+}
+
+#[allow(clippy::large_enum_variant)]
+enum Store {
+    File(FileStore),
+    Gcs(gcs::Bucket, String, adastra::gcs::GcsStore),
+}
+
+impl Store {
+    async fn load_state(&self) -> Result<State> {
+        return Ok(match self {
+            Store::File(s) => s.load().await?.0,
+            Store::Gcs(_, _, s) => s.load().await?.0,
+        });
+    }
 }

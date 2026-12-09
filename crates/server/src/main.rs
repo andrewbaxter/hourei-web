@@ -1,3 +1,7 @@
+mod content;
+mod http;
+mod mcp;
+
 use {
     anyhow::{
         Context,
@@ -23,10 +27,7 @@ use {
     },
 };
 
-mod content;
-mod http;
-mod mcp;
-
+//# genemichaels-norm-skip
 #[derive(Parser)]
 #[command(name = "horei-server", about = "MCP server and static host for the Horei corpus")]
 struct Cli {
@@ -36,6 +37,7 @@ struct Cli {
     cmd: Cmd,
 }
 
+//# genemichaels-norm-skip
 #[derive(Subcommand)]
 enum Cmd {
     McpStdio,

@@ -17,46 +17,6 @@ use {
     std::collections::BTreeMap,
 };
 
-pub struct Service {
-    export: Export,
-    index: Json,
-    laws: BTreeMap<String, Json>,
-    used_by: BTreeMap<String, Vec<String>>,
-    pub views: BTreeMap<String, Service>,
-    pub full: Export,
-}
-
-fn today() -> String {
-    let days =
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() / 86_400)
-            .unwrap_or(0) as
-            i64;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 {
-        mp + 3
-    } else {
-        mp - 9
-    };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
-#[derive(Serialize)]
-struct Tool {
-    name: &'static str,
-    description: &'static str,
-    #[serde(rename = "inputSchema")]
-    input_schema: Json,
-}
-
 const INPUT_FORMAT: &str =
     "Inputs are keyed by parameter name. Values: {\"bool\":true}, {\"nat\":\"5\"}, \
 {\"int\":\"-2\"}, {\"rat\":\"1/20\"} (or exact decimals such as {\"rat\":\"0.05\"}), \
@@ -70,11 +30,6 @@ Unknown means more information is needed: never treat it as false, zero or none.
 known absence of a result (N/A) when the function's legal definition specifies that meaning. Qualify \
 N/A as being under the selected encoded rules, especially when relevant law is not encoded yet.";
 
-pub fn text<'f>(files: &'f BTreeMap<String, Vec<u8>>, path: &str) -> Result<&'f str> {
-    let bytes = files.get(path).with_context(|| format!("{path} is missing"))?;
-    return std::str::from_utf8(bytes).with_context(|| format!("{path} is not UTF-8"));
-}
-
 fn err(code: i64, message: impl ToString) -> Json {
     json!({
         "code": code,
@@ -82,45 +37,16 @@ fn err(code: i64, message: impl ToString) -> Json {
     })
 }
 
-impl Service {
-    pub fn state(export: Export, files: &BTreeMap<String, Vec<u8>>, prefix: &str) -> Result<Self> {
-        let index_path = format!("{prefix}index.json");
-        let index: Json =
-            serde_json::from_str(text(files, &index_path)?).with_context(|| format!("{index_path} is not JSON"))?;
-        let law_dir = format!("{prefix}law/");
-        let mut laws = BTreeMap::new();
-        for (path, bytes) in files.range(law_dir.clone()..) {
-            let Some(name) = path.strip_prefix(&law_dir) else {
-                break;
-            };
-            if name.contains('/') || !name.ends_with(".json") {
-                continue;
-            }
-            let v: Json = serde_json::from_slice(bytes).with_context(|| format!("{path} is not JSON"))?;
-            let id =
-                v
-                    .get("law_id")
-                    .and_then(|x| x.as_str())
-                    .with_context(|| format!("{path} has no law_id"))?
-                    .to_string();
-            laws.insert(id, v);
-        }
-        let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for d in &export.decls {
-            for dep in &d.deps {
-                used_by.entry(dep.clone()).or_default().push(d.name.clone());
-            }
-        }
-        return Ok(Service {
-            export: export,
-            index: index,
-            laws: laws,
-            used_by: used_by,
-            views: BTreeMap::new(),
-            full: Export::default(),
-        });
-    }
+pub struct Service {
+    export: Export,
+    pub full: Export,
+    index: Json,
+    laws: BTreeMap<String, Json>,
+    used_by: BTreeMap<String, Vec<String>>,
+    pub views: BTreeMap<String, Service>,
+}
 
+impl Service {
     pub fn handle(&self, msg: &Json) -> Option<Json> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
@@ -591,4 +517,78 @@ impl Service {
             }),
         });
     }
+
+    pub fn state(export: Export, files: &BTreeMap<String, Vec<u8>>, prefix: &str) -> Result<Self> {
+        let index_path = format!("{prefix}index.json");
+        let index: Json =
+            serde_json::from_str(text(files, &index_path)?).with_context(|| format!("{index_path} is not JSON"))?;
+        let law_dir = format!("{prefix}law/");
+        let mut laws = BTreeMap::new();
+        for (path, bytes) in files.range(law_dir.clone()..) {
+            let Some(name) = path.strip_prefix(&law_dir) else {
+                break;
+            };
+            if name.contains('/') || !name.ends_with(".json") {
+                continue;
+            }
+            let v: Json = serde_json::from_slice(bytes).with_context(|| format!("{path} is not JSON"))?;
+            let id =
+                v
+                    .get("law_id")
+                    .and_then(|x| x.as_str())
+                    .with_context(|| format!("{path} has no law_id"))?
+                    .to_string();
+            laws.insert(id, v);
+        }
+        let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for d in &export.decls {
+            for dep in &d.deps {
+                used_by.entry(dep.clone()).or_default().push(d.name.clone());
+            }
+        }
+        return Ok(Service {
+            export: export,
+            index: index,
+            laws: laws,
+            used_by: used_by,
+            views: BTreeMap::new(),
+            full: Export::default(),
+        });
+    }
+}
+
+pub fn text<'f>(files: &'f BTreeMap<String, Vec<u8>>, path: &str) -> Result<&'f str> {
+    let bytes = files.get(path).with_context(|| format!("{path} is missing"))?;
+    return std::str::from_utf8(bytes).with_context(|| format!("{path} is not UTF-8"));
+}
+
+fn today() -> String {
+    let days =
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() / 86_400)
+            .unwrap_or(0) as
+            i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 {
+        mp + 3
+    } else {
+        mp - 9
+    };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[derive(Serialize)]
+struct Tool {
+    description: &'static str,
+    #[serde(rename = "inputSchema")]
+    input_schema: Json,
+    name: &'static str,
 }

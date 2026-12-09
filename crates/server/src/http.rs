@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use {
     crate::content::Content,
     horei_site::publish::content_key,
@@ -35,11 +38,157 @@ use {
     },
 };
 
-pub struct Mcp(pub Arc<Content>);
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+const REVALIDATE: &str = "no-cache";
 
-fn status(code: StatusCode) -> Response<Body> {
-    return Response::builder().status(code).body(body_empty()).unwrap();
+fn accepted_encodings(headers: &http::HeaderMap) -> Vec<(&'static str, &'static str)> {
+    let mut ok = Vec::new();
+    for v in headers.get_all(header::ACCEPT_ENCODING) {
+        for item in v.to_str().unwrap_or("").split(',') {
+            let mut parts = item.split(';').map(str::trim);
+            let name = parts.next().unwrap_or("").to_ascii_lowercase();
+            let refused = parts.any(|p| {
+                return p.strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()).is_some_and(|q| q == 0.0);
+            });
+            if !refused {
+                ok.push(name);
+            }
+        }
+    }
+    return [("br", "br"), ("gz", "gzip")].into_iter().filter(|(_, enc)| ok.iter().any(|o| o == enc)).collect();
 }
+
+fn content_type(p: &Path) -> &'static str {
+    return match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "wasm" => "application/wasm",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+}
+
+pub struct ContentFiles(pub Arc<Content>);
+
+impl ContentFiles {
+    pub async fn respond(&self, method: &http::Method, subpath: &str, headers: &http::HeaderMap) -> Response<Body> {
+        if method != http::Method::GET && method != http::Method::HEAD {
+            return status(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let sub = match percent_encoding::percent_decode_str(subpath).decode_utf8() {
+            Ok(s) => s.trim_start_matches('/').to_string(),
+            Err(_) => return status(StatusCode::NOT_FOUND),
+        };
+        if sub == "latest.json" {
+            let body = serde_json::to_vec(&self.0.status()).expect("status serializes");
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CACHE_CONTROL, REVALIDATE)
+                .body(if method == http::Method::HEAD {
+                    body_empty()
+                } else {
+                    body_full(body)
+                })
+                .unwrap();
+        }
+        let Some((id, file)) = sub.split_once('/') else {
+            return status(StatusCode::NOT_FOUND);
+        };
+        if id.is_empty() || Path::new(file).components().any(|c| !matches!(c, Component::Normal(_))) {
+            return status(StatusCode::NOT_FOUND);
+        }
+        if let Some(v) = self.0.version(id) {
+            let Some(f) = v.files.get(file) else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            let gzip = f.gzip.as_ref().filter(|_| {
+                return accepted_encodings(headers).iter().any(|(_, enc)| *enc == "gzip");
+            });
+            let etag = if gzip.is_some() {
+                format!("{}-gz\"", f.etag.trim_end_matches('"'))
+            } else {
+                f.etag.clone()
+            };
+            let mut r =
+                Response::builder()
+                    .header(header::CACHE_CONTROL, IMMUTABLE)
+                    .header(header::ETAG, &etag)
+                    .header(header::VARY, "Accept-Encoding")
+                    .header(header::CONTENT_TYPE, content_type(Path::new(file)));
+            if etag_matches(headers, &etag) {
+                return r.status(StatusCode::NOT_MODIFIED).body(body_empty()).unwrap();
+            }
+            let bytes = match gzip {
+                Some(g) => {
+                    r = r.header(header::CONTENT_ENCODING, "gzip");
+                    g
+                },
+                None => &f.bytes,
+            };
+            r = r.status(StatusCode::OK).header(header::CONTENT_LENGTH, bytes.len());
+            return r.body(if method == http::Method::HEAD {
+                body_empty()
+            } else {
+                body_full(bytes.clone())
+            }).unwrap();
+        }
+        return match self.0.store.get(&content_key(id, file)).await.map(|got| got.map(|(b, _)| b)) {
+            Ok(Some(bytes)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CACHE_CONTROL, IMMUTABLE)
+                .header(header::CONTENT_TYPE, content_type(Path::new(file)))
+                .body(if method == http::Method::HEAD {
+                    body_empty()
+                } else {
+                    body_full(bytes)
+                })
+                .unwrap(),
+            Ok(None) => status(StatusCode::NOT_FOUND),
+            Err(e) => {
+                let why = format!("reading content {id}/{file}: {e:#}");
+                eprintln!("content: {why}");
+                Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .body(body_full(why.into_bytes()))
+                    .unwrap()
+            },
+        };
+    }
+}
+
+#[async_trait::async_trait]
+impl Handler<Body> for ContentFiles {
+    async fn handle(&self, args: HandlerArgs<'_>) -> Response<Body> {
+        self.respond(&args.head.method, args.subpath, &args.head.headers).await
+    }
+}
+
+fn etag_matches(headers: &http::HeaderMap, etag: &str) -> bool {
+    return headers.get_all(header::IF_NONE_MATCH).iter().any(|v| {
+        return v
+            .to_str()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .any(|t| t == "*" || t.trim_start_matches("W/") == etag);
+    });
+}
+
+pub fn etag_of(bytes: &[u8]) -> String {
+    use sha2::Digest;
+
+    let h = sha2::Sha256::digest(bytes);
+    let hex: String = h.iter().take(12).map(|b| format!("{b:02x}")).collect();
+    format!("\"{hex}\"")
+}
+
+pub struct Mcp(pub Arc<Content>);
 
 #[async_trait::async_trait]
 impl Handler<Body> for Mcp {
@@ -118,53 +267,8 @@ impl Handler<Body> for Mcp {
 }
 
 pub struct Static {
-    root: PathBuf,
     etags: Mutex<HashMap<(PathBuf, u64, SystemTime), String>>,
-}
-
-const IMMUTABLE: &str = "public, max-age=31536000, immutable";
-const REVALIDATE: &str = "no-cache";
-
-fn content_type(p: &Path) -> &'static str {
-    return match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "html" => "text/html; charset=utf-8",
-        "js" => "text/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "json" => "application/json",
-        "wasm" => "application/wasm",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "txt" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    };
-}
-
-fn accepted_encodings(headers: &http::HeaderMap) -> Vec<(&'static str, &'static str)> {
-    let mut ok = Vec::new();
-    for v in headers.get_all(header::ACCEPT_ENCODING) {
-        for item in v.to_str().unwrap_or("").split(',') {
-            let mut parts = item.split(';').map(str::trim);
-            let name = parts.next().unwrap_or("").to_ascii_lowercase();
-            let refused = parts.any(|p| {
-                return p.strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()).is_some_and(|q| q == 0.0);
-            });
-            if !refused {
-                ok.push(name);
-            }
-        }
-    }
-    return [("br", "br"), ("gz", "gzip")].into_iter().filter(|(_, enc)| ok.iter().any(|o| o == enc)).collect();
-}
-
-fn etag_matches(headers: &http::HeaderMap, etag: &str) -> bool {
-    return headers.get_all(header::IF_NONE_MATCH).iter().any(|v| {
-        return v
-            .to_str()
-            .unwrap_or("")
-            .split(',')
-            .map(str::trim)
-            .any(|t| t == "*" || t.trim_start_matches("W/") == etag);
-    });
+    root: PathBuf,
 }
 
 impl Static {
@@ -256,116 +360,13 @@ impl Static {
     }
 }
 
-pub struct ContentFiles(pub Arc<Content>);
-
-#[async_trait::async_trait]
-impl Handler<Body> for ContentFiles {
-    async fn handle(&self, args: HandlerArgs<'_>) -> Response<Body> {
-        self.respond(&args.head.method, args.subpath, &args.head.headers).await
-    }
-}
-
-impl ContentFiles {
-    pub async fn respond(&self, method: &http::Method, subpath: &str, headers: &http::HeaderMap) -> Response<Body> {
-        if method != http::Method::GET && method != http::Method::HEAD {
-            return status(StatusCode::METHOD_NOT_ALLOWED);
-        }
-        let sub = match percent_encoding::percent_decode_str(subpath).decode_utf8() {
-            Ok(s) => s.trim_start_matches('/').to_string(),
-            Err(_) => return status(StatusCode::NOT_FOUND),
-        };
-        if sub == "latest.json" {
-            let body = serde_json::to_vec(&self.0.status()).expect("status serializes");
-            return Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::CACHE_CONTROL, REVALIDATE)
-                .body(if method == http::Method::HEAD {
-                    body_empty()
-                } else {
-                    body_full(body)
-                })
-                .unwrap();
-        }
-        let Some((id, file)) = sub.split_once('/') else {
-            return status(StatusCode::NOT_FOUND);
-        };
-        if id.is_empty() || Path::new(file).components().any(|c| !matches!(c, Component::Normal(_))) {
-            return status(StatusCode::NOT_FOUND);
-        }
-        if let Some(v) = self.0.version(id) {
-            let Some(f) = v.files.get(file) else {
-                return status(StatusCode::NOT_FOUND);
-            };
-            let gzip = f.gzip.as_ref().filter(|_| {
-                return accepted_encodings(headers).iter().any(|(_, enc)| *enc == "gzip");
-            });
-            let etag = if gzip.is_some() {
-                format!("{}-gz\"", f.etag.trim_end_matches('"'))
-            } else {
-                f.etag.clone()
-            };
-            let mut r =
-                Response::builder()
-                    .header(header::CACHE_CONTROL, IMMUTABLE)
-                    .header(header::ETAG, &etag)
-                    .header(header::VARY, "Accept-Encoding")
-                    .header(header::CONTENT_TYPE, content_type(Path::new(file)));
-            if etag_matches(headers, &etag) {
-                return r.status(StatusCode::NOT_MODIFIED).body(body_empty()).unwrap();
-            }
-            let bytes = match gzip {
-                Some(g) => {
-                    r = r.header(header::CONTENT_ENCODING, "gzip");
-                    g
-                },
-                None => &f.bytes,
-            };
-            r = r.status(StatusCode::OK).header(header::CONTENT_LENGTH, bytes.len());
-            return r.body(if method == http::Method::HEAD {
-                body_empty()
-            } else {
-                body_full(bytes.clone())
-            }).unwrap();
-        }
-        return match self.0.store.get(&content_key(id, file)).await.map(|got| got.map(|(b, _)| b)) {
-            Ok(Some(bytes)) => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CACHE_CONTROL, IMMUTABLE)
-                .header(header::CONTENT_TYPE, content_type(Path::new(file)))
-                .body(if method == http::Method::HEAD {
-                    body_empty()
-                } else {
-                    body_full(bytes)
-                })
-                .unwrap(),
-            Ok(None) => status(StatusCode::NOT_FOUND),
-            Err(e) => {
-                let why = format!("reading content {id}/{file}: {e:#}");
-                eprintln!("content: {why}");
-                Response::builder()
-                    .status(StatusCode::BAD_GATEWAY)
-                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                    .body(body_full(why.into_bytes()))
-                    .unwrap()
-            },
-        };
-    }
-}
-
-pub fn etag_of(bytes: &[u8]) -> String {
-    use sha2::Digest;
-
-    let h = sha2::Sha256::digest(bytes);
-    let hex: String = h.iter().take(12).map(|b| format!("{b:02x}")).collect();
-    format!("\"{hex}\"")
-}
-
 #[async_trait::async_trait]
 impl Handler<Body> for Static {
     async fn handle(&self, args: HandlerArgs<'_>) -> Response<Body> {
         self.respond(&args.head.method, args.subpath, &args.head.headers).await
     }
 }
-#[cfg(test)]
-mod tests;
+
+fn status(code: StatusCode) -> Response<Body> {
+    return Response::builder().status(code).body(body_empty()).unwrap();
+}

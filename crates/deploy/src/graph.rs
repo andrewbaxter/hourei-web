@@ -1,3 +1,39 @@
+pub mod id {
+    use adastra::NodeId;
+
+    pub fn apis() -> NodeId {
+        return NodeId::new("5b1fd3b0-54b6-4ad8-9d3f-3a3d9d8a40b7");
+    }
+
+    pub fn checks() -> NodeId {
+        return NodeId::new("e8d1c3a5-6f2b-4b9e-8a47-0c5d3e9f1a26");
+    }
+
+    pub fn content() -> NodeId {
+        return NodeId::new("3b7e5d19-8c2a-4f60-9e14-6a0d2c8b5f73");
+    }
+
+    pub fn domain() -> NodeId {
+        return NodeId::new("4f6a8c2e-0b1d-4e3f-a5c7-9d2b4f6e8a10");
+    }
+
+    pub fn image() -> NodeId {
+        return NodeId::new("7a0b5e5c-40f7-4a6b-9a39-1f0c7e0c2d61");
+    }
+
+    pub fn repository() -> NodeId {
+        return NodeId::new("c2e4ad42-9a73-4d1f-8f7f-5f3c2a9d12e0");
+    }
+
+    pub fn run_account() -> NodeId {
+        return NodeId::new("9c4e2b7a-1d3f-4e8a-b6c5-7f0a2d9e1b34");
+    }
+
+    pub fn service() -> NodeId {
+        return NodeId::new("2d6a7b9e-2c0e-4a1f-8c8d-9b0e2f5a3c44");
+    }
+}
+
 use {
     adastra::{
         EventRef,
@@ -18,14 +54,14 @@ use {
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub project: String,
-    pub region: String,
-    pub name: String,
-    pub image: ImageSource,
-    pub max_instances: u32,
-    pub domain: Option<Domain>,
     pub checks: Option<Derivation>,
     pub content_bucket: String,
+    pub domain: Option<Domain>,
+    pub image: ImageSource,
+    pub max_instances: u32,
+    pub name: String,
+    pub project: String,
+    pub region: String,
 }
 
 #[derive(Clone, Debug)]
@@ -33,53 +69,6 @@ pub struct Domain {
     pub name: String,
     pub zone: String,
     pub zone_project: String,
-}
-
-#[derive(Clone, Debug)]
-pub enum ImageSource {
-    Build(Derivation),
-    Archive(String),
-    Reference(String),
-}
-
-pub mod id {
-    use adastra::NodeId;
-
-    pub fn apis() -> NodeId {
-        return NodeId::new("5b1fd3b0-54b6-4ad8-9d3f-3a3d9d8a40b7");
-    }
-
-    pub fn repository() -> NodeId {
-        return NodeId::new("c2e4ad42-9a73-4d1f-8f7f-5f3c2a9d12e0");
-    }
-
-    pub fn image() -> NodeId {
-        return NodeId::new("7a0b5e5c-40f7-4a6b-9a39-1f0c7e0c2d61");
-    }
-
-    pub fn service() -> NodeId {
-        return NodeId::new("2d6a7b9e-2c0e-4a1f-8c8d-9b0e2f5a3c44");
-    }
-
-    pub fn domain() -> NodeId {
-        return NodeId::new("4f6a8c2e-0b1d-4e3f-a5c7-9d2b4f6e8a10");
-    }
-
-    pub fn run_account() -> NodeId {
-        return NodeId::new("9c4e2b7a-1d3f-4e8a-b6c5-7f0a2d9e1b34");
-    }
-
-    pub fn checks() -> NodeId {
-        return NodeId::new("e8d1c3a5-6f2b-4b9e-8a47-0c5d3e9f1a26");
-    }
-
-    pub fn content() -> NodeId {
-        return NodeId::new("3b7e5d19-8c2a-4f60-9e14-6a0d2c8b5f73");
-    }
-}
-
-pub fn run_account_email(cfg: &Config) -> String {
-    format!("{}-run@{}.iam.gserviceaccount.com", cfg.name, cfg.project)
 }
 
 pub fn graph(cfg: &Config) -> Graph {
@@ -363,4 +352,15 @@ pub fn graph(cfg: &Config) -> Graph {
         }
     }
     return graph;
+}
+
+#[derive(Clone, Debug)]
+pub enum ImageSource {
+    Archive(String),
+    Build(Derivation),
+    Reference(String),
+}
+
+pub fn run_account_email(cfg: &Config) -> String {
+    format!("{}-run@{}.iam.gserviceaccount.com", cfg.name, cfg.project)
 }

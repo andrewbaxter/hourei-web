@@ -23,6 +23,7 @@ use {
     },
 };
 
+//# genemichaels-norm-skip
 #[derive(Parser)]
 #[command(name = "horei", about = "Tools over the Lean corpus export (corpus.json)")]
 struct Cli {
@@ -32,6 +33,7 @@ struct Cli {
     cmd: Cmd,
 }
 
+//# genemichaels-norm-skip
 #[derive(Subcommand)]
 enum Cmd {
     CheckVectors,

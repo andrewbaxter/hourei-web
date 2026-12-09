@@ -1,3 +1,47 @@
+#[cfg(test)]
+mod result_tests {
+    use {
+        horei_api::{
+            Date,
+            Value,
+        },
+        std::collections::BTreeMap,
+        super::value_text,
+    };
+
+    #[test]
+    fn formats_every_concrete_result_type() {
+        assert_eq!(value_text(&Value::Nat(0u64.into())), "0");
+        assert_eq!(value_text(&Value::Int((-2).into())), "-2");
+        assert_eq!(value_text(&Value::Rat("1/20".parse().unwrap())), "1/20");
+        assert_eq!(value_text(&Value::Some(Box::new(Value::Nat(42u64.into())))), "42");
+        assert_eq!(value_text(&Value::Date(Date {
+            year: 2026,
+            month: 12,
+            day: 5,
+        })), "2026-12-05");
+        assert_eq!(value_text(&Value::List(vec![Value::Bool(true), Value::None, Value::Ctor {
+            ty: "«種別»".into(),
+            name: "«内国法人»".into(),
+            args: vec![],
+        },])), "[true, none, «内国法人»]");
+        assert_eq!(value_text(&Value::Ctor {
+            ty: "«支払い»".into(),
+            name: "分割".into(),
+            args: vec![Value::Nat(1200u64.into()), Value::Nat(3u64.into())],
+        }), "分割(1200, 3)");
+        assert_eq!(value_text(&Value::Record {
+            ty: "«結果»".into(),
+            fields: BTreeMap::from([("amount".into(), Value::Nat(0u64.into())), ("due".into(), Value::Bool(false)),]),
+        }), "{amount: 0, due: false}");
+    }
+
+    #[test]
+    fn unknown_is_not_a_concrete_value() {
+        assert_eq!(value_text(&Value::Unknown), "unknown");
+    }
+}
+
 use {
     crate::js::{
         El,
@@ -31,636 +75,213 @@ use {
     },
 };
 
-fn t(key: &str) -> String {
-    let en = js::locale_en();
-    let s = match key {
-        "footer" => {
-            if en {
-                "Japanese law encoded in Lean 4; every definition is tied to an article, paragraph or item of the e-Gov XML."
-            } else {
-                "Lean 4 で符号化した日本法。各定義は e-Gov 法令 XML の条・項・号に対応する。"
-            }
-        },
-        "laws" => {
-            if en {
-                "Laws"
-            } else {
-                "法令"
-            }
-        },
-        "decls" => {
-            if en {
-                "declarations"
-            } else {
-                "定義"
-            }
-        },
-        "vectors" => {
-            if en {
-                "test cases"
-            } else {
-                "検証ケース"
-            }
-        },
-        "coverage" => {
-            if en {
-                "coverage"
-            } else {
-                "符号化率"
-            }
-        },
-        "cited" => {
-            if en {
-                "cited"
-            } else {
-                "直接引用"
-            }
-        },
-        "covered" => {
-            if en {
-                "covered by parent"
-            } else {
-                "上位で引用"
-            }
-        },
-        "partial" => {
-            if en {
-                "partly cited"
-            } else {
-                "一部引用"
-            }
-        },
-        "none" => {
-            if en {
-                "not encoded"
-            } else {
-                "未符号化"
-            }
-        },
-        "lean" => "Lean",
-        "notYet" => {
-            if en {
-                "This provision is not encoded yet."
-            } else {
-                "この条項はまだ符号化されていません。"
-            }
-        },
-        "provision" => {
-            if en {
-                "Provision"
-            } else {
-                "条項"
-            }
-        },
-        "term" => {
-            if en {
-                "Term"
-            } else {
-                "用語"
-            }
-        },
-        "applies" => {
-            if en {
-                "Applies (準用)"
-            } else {
-                "準用"
-            }
-        },
-        "module" => {
-            if en {
-                "Module"
-            } else {
-                "モジュール"
-            }
-        },
-        "kind" => {
-            if en {
-                "Kind"
-            } else {
-                "種別"
-            }
-        },
-        "deps" => {
-            if en {
-                "Depends on"
-            } else {
-                "参照している定義"
-            }
-        },
-        "usedBy" => {
-            if en {
-                "Used by"
-            } else {
-                "参照されている定義"
-            }
-        },
-        "source" => {
-            if en {
-                "Lean source"
-            } else {
-                "Lean ソース"
-            }
-        },
-        "form" => {
-            if en {
-                "Evaluate"
-            } else {
-                "判定フォーム"
-            }
-        },
-        "openForm" => {
-            if en {
-                "Evaluate this rule"
-            } else {
-                "この規定を判定する"
-            }
-        },
-        "graph" => {
-            if en {
-                "Dependency graph"
-            } else {
-                "依存グラフ"
-            }
-        },
-        "noIr" => {
-            if en {
-                "not evaluable"
-            } else {
-                "評価不可"
-            }
-        },
-        "result" => {
-            if en {
-                "Result"
-            } else {
-                "結果"
-            }
-        },
-        "true" => {
-            if en {
-                "Applies (true)"
-            } else {
-                "該当する（真）"
-            }
-        },
-        "false" => {
-            if en {
-                "Does not apply (false)"
-            } else {
-                "該当しない（偽）"
-            }
-        },
-        "unknownResult" => {
-            if en {
-                "More information needed"
-            } else {
-                "追加の情報が必要です"
-            }
-        },
-        "notApplicable" => {
-            if en {
-                "N/A under the encoded rules"
-            } else {
-                "符号化済みの規則では対象外"
-            }
-        },
-        "needed" => {
-            if en {
-                "Waiting for input"
-            } else {
-                "入力待ち"
-            }
-        },
-        "consulted" => {
-            if en {
-                "Rules consulted"
-            } else {
-                "参照した規定"
-            }
-        },
-        "unknown" => {
-            if en {
-                "unknown"
-            } else {
-                "未入力"
-            }
-        },
-        "yes" => {
-            if en {
-                "yes"
-            } else {
-                "はい"
-            }
-        },
-        "no" => {
-            if en {
-                "no"
-            } else {
-                "いいえ"
-            }
-        },
-        "optNone" => {
-            if en {
-                "none"
-            } else {
-                "なし"
-            }
-        },
-        "optSome" => {
-            if en {
-                "present"
-            } else {
-                "あり"
-            }
-        },
-        "add" => {
-            if en {
-                "add"
-            } else {
-                "追加"
-            }
-        },
-        "remove" => {
-            if en {
-                "remove"
-            } else {
-                "削除"
-            }
-        },
-        "known" => {
-            if en {
-                "enter"
-            } else {
-                "入力する"
-            }
-        },
-        "open" => {
-            if en {
-                "open-textured"
-            } else {
-                "不確定概念"
-            }
-        },
-        "delegated" => {
-            if en {
-                "delegated"
-            } else {
-                "委任事項"
-            }
-        },
-        "defined" => {
-            if en {
-                "defined"
-            } else {
-                "定義語"
-            }
-        },
-        "mcp" => {
-            if en {
-                "AI integration (MCP)"
-            } else {
-                "AI 連携 (MCP)"
-            }
-        },
-        "mcpIntro" => {
-            if en {
-                "An MCP server over this corpus lets an AI assistant search statutes, read provisions with citations, inspect the Lean, and evaluate rules."
-            } else {
-                "この法令コーパスを AI アシスタントから使うための MCP サーバー。検索・条文取得・Lean 定義の参照・規定の判定ができます。"
-            }
-        },
-        "mcpUrl" => {
-            if en {
-                "Server URL"
-            } else {
-                "サーバー URL"
-            }
-        },
-        "mcpHosted" => {
-            if en {
-                "Connect to the hosted server"
-            } else {
-                "ホスト版に接続"
-            }
-        },
-        "mcpLocal" => {
-            if en {
-                "Run locally"
-            } else {
-                "ローカルで実行"
-            }
-        },
-        "mcpLocalIntro" => {
-            if en {
-                "Build the repository and start it over stdio."
-            } else {
-                "リポジトリをビルドし、stdio で起動します。"
-            }
-        },
-        "mcpClaudeDesktop" => {
-            if en {
-                "Claude Desktop / claude.ai: Settings → Connectors → Add custom connector → paste the URL above."
-            } else {
-                "Claude Desktop / claude.ai: 設定 → コネクタ → カスタムコネクタを追加 → 上の URL を貼り付け。"
-            }
-        },
-        "mcpOther" => {
-            if en {
-                "Other clients: paste this configuration."
-            } else {
-                "その他のクライアント: 以下の設定を貼り付け。"
-            }
-        },
-        "copy" => {
-            if en {
-                "copy"
-            } else {
-                "コピー"
-            }
-        },
-        "ai" => {
-            if en {
-                "AI assistant (bring your own key)"
-            } else {
-                "AI アシスタント (自分のキーで)"
-            }
-        },
-        "aiIntro" => {
-            if en {
-                "Enter an Anthropic API key and Claude is called directly from this page. The key lives only until the tab closes; the tools (search, provisions, evaluation) all run in the browser. Usage is billed to your key."
-            } else {
-                "Anthropic API キーを入力すると、このページから直接 Claude を呼び出します。キーはタブを閉じるまでだけ保持され、ツール（検索・条文・判定）はすべてブラウザ内で実行されます。利用料金はご自身のキーに課金されます。"
-            }
-        },
-        "aiPlaceholder" => {
-            if en {
-                "Ask a question (Ctrl+Enter to send)"
-            } else {
-                "質問を入力（Ctrl+Enter で送信）"
-            }
-        },
-        "send" => {
-            if en {
-                "Send"
-            } else {
-                "送信"
-            }
-        },
-        "you" => {
-            if en {
-                "You"
-            } else {
-                "あなた"
-            }
-        },
-        "aiNoKey" => {
-            if en {
-                "Enter an API key first."
-            } else {
-                "API キーを入力してください。"
-            }
-        },
-        "loading" => {
-            if en {
-                "loading…"
-            } else {
-                "読み込み中…"
-            }
-        },
-        "contentStale" => {
-            if en {
-                "The latest published content cannot be shown; this is an earlier version."
-            } else {
-                "最新の公開内容を表示できません。表示しているのは以前の版です。"
-            }
-        },
-        "contentNew" => {
-            if en {
-                "Newer content has been published."
-            } else {
-                "新しい内容が公開されました。"
-            }
-        },
-        "contentCheckFailed" => {
-            if en {
-                "Checking for newer content failed"
-            } else {
-                "新しい内容の確認に失敗しました"
-            }
-        },
-        "reload" => {
-            if en {
-                "Reload"
-            } else {
-                "再読み込み"
-            }
-        },
-        "lawsFailed" => {
-            if en {
-                "Some statutes could not be loaded, so the assistant cannot search them"
-            } else {
-                "一部の法令を読み込めなかったため、アシスタントはそれらを検索できません"
-            }
-        },
-        "notFound" => {
-            if en {
-                "not found"
-            } else {
-                "見つかりません"
-            }
-        },
-        "external" => {
-            if en {
-                "external"
-            } else {
-                "外部用語"
-            }
-        },
-        "termNoteExternal" => {
-            if en {
-                "Not defined by the law that uses it. Its own law is not encoded yet, so it is asked directly; once that law is encoded, the finer questions take its place."
-            } else {
-                "これを用いる法令には定義がない用語。根拠となる法令が未符号化のため直接お尋ねします。符号化されれば、より細かい質問に置き換わります。"
-            }
-        },
-        "termNoteDelegated" => {
-            if en {
-                "Left to another instrument (a Cabinet Order or Ordinance) that is not encoded yet, so it is asked directly."
-            } else {
-                "他の法令（政令・府省令）に委任されており、委任先が未符号化のため直接お尋ねします。"
-            }
-        },
-        "termNoteOpen" => {
-            if en {
-                "The law leaves this to judgment. No answer can be derived, so it is asked directly."
-            } else {
-                "法令が判断に委ねている概念。答えを導けないため直接お尋ねします。"
-            }
-        },
-        "notInCorpus" => {
-            if en {
-                "not in the corpus yet"
-            } else {
-                "未収録"
-            }
-        },
-        "declaredIn" => {
-            if en {
-                "Asked as"
-            } else {
-                "質問の出所"
-            }
-        },
-        "next" => {
-            if en {
-                "Next questions"
-            } else {
-                "次の質問"
-            }
-        },
-        "remaining" => {
-            if en {
-                "inputs may still matter"
-            } else {
-                "件の入力が結論に関わる可能性があります"
-            }
-        },
-        "showAll" => {
-            if en {
-                "Show every input"
-            } else {
-                "すべての入力を表示"
-            }
-        },
-        "showAsked" => {
-            if en {
-                "Show only what is asked"
-            } else {
-                "質問中の入力のみ表示"
-            }
-        },
-        "formIntro" => {
-            if en {
-                "Only the questions that can still change the result are shown. A question that depends on an earlier answer appears once that answer is given."
-            } else {
-                "結論を左右しうる質問だけを表示します。前の回答に依存する質問は、その回答の後に現れます。"
-            }
-        },
-        "asOf" => {
-            if en {
-                "Law as of"
-            } else {
-                "基準日"
-            }
-        },
-        "bills" => {
-            if en {
-                "Bills"
-            } else {
-                "法案"
-            }
-        },
-        "stateBase" => {
-            if en {
-                "The law as first encoded"
-            } else {
-                "最初に符号化した時点の法令"
-            }
-        },
-        "stateFrom" => {
-            if en {
-                "in force from"
-            } else {
-                "施行"
-            }
-        },
-        "stateBills" => {
-            if en {
-                "Enacted law with"
-            } else {
-                "成立済みの法令 + 法案:"
-            }
-        },
-        "billsNote" => {
-            if en {
-                "Bills are applied to enacted law as it will stand once every amendment already passed has taken effect; the date is not used."
-            } else {
-                "法案は、成立済みの改正がすべて施行された後の法令に適用します（基準日は使いません）。"
-            }
-        },
-        "conflict" => {
-            if en {
-                "These bills cannot be applied together"
-            } else {
-                "これらの法案は同時に適用できません"
-            }
-        },
-        "notBuilt" => {
-            if en {
-                "This combination of bills has not been built; showing enacted law."
-            } else {
-                "この法案の組み合わせは構築されていません。成立済みの法令を表示します。"
-            }
-        },
-        "changesHere" => {
-            if en {
-                "What differs here"
-            } else {
-                "この時点での相違"
-            }
-        },
-        "amended" => {
-            if en {
-                "amended"
-            } else {
-                "改正"
-            }
-        },
-        "added" => {
-            if en {
-                "added"
-            } else {
-                "新設"
-            }
-        },
-        "repealed" => {
-            if en {
-                "repealed"
-            } else {
-                "廃止"
-            }
-        },
-        "rebuilt" => {
-            if en {
-                "declarations rebuilt because something they use changed"
-            } else {
-                "依存先の変更に伴い再構築された宣言"
-            }
-        },
-        "brokenTests" => {
-            if en {
-                "Tests written for the earlier law that no longer hold"
-            } else {
-                "以前の法令に対するテストのうち成立しなくなったもの"
-            }
-        },
-        "amendedNote" => {
-            if en {
-                "This declaration differs from the law as first encoded."
-            } else {
-                "この宣言は最初に符号化した時点の法令と異なります。"
-            }
-        },
-        "enactedText" => {
-            if en {
-                "text of the enacted law; the bill's text is not published"
-            } else {
-                "成立済みの条文を表示（法案の条文は未公布）"
-            }
-        },
-        _ => key,
+thread_local!{
+    static ROOT: RefCell<Option<Rc<Root>>> = const {
+        RefCell::new(None)
     };
-    return s.to_string();
+    static DATA: RefCell<Option<Rc<Data>>> = const {
+        RefCell::new(None)
+    };
+    static QUERY: RefCell<String> = const {
+        RefCell::new(String::new())
+    };
+}
+
+thread_local!{
+    static CONTENT: RefCell<Option<(String, ContentStatus)>> = const {
+        RefCell::new(None)
+    };
+}
+
+#[derive(Default)]
+struct Asked {
+    show_all: Cell<bool>,
+    touched: RefCell<BTreeSet<String>>,
+}
+
+fn build(export: Export, index: Json, dir: String) -> Data {
+    let mut by_name = BTreeMap::new();
+    let mut short_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut terms = Vec::new();
+    for (i, d) in export.decls.iter().enumerate() {
+        by_name.insert(d.name.clone(), i);
+        short_names.entry(short(&d.name).to_string()).or_default().push(d.name.clone());
+        for dep in &d.deps {
+            used_by.entry(dep.clone()).or_default().push(d.name.clone());
+        }
+        if let Some(term) = &d.term {
+            terms.push((term.source.clone(), d.name.clone()));
+        }
+    }
+    terms.sort_by_key(|(s, _)| std::cmp::Reverse(s.chars().count()));
+    return Data {
+        index: index,
+        export: export,
+        by_name: by_name,
+        short_names: short_names,
+        used_by: used_by,
+        terms: terms,
+        laws: RefCell::new(BTreeMap::new()),
+        dir: dir,
+        view: None,
+        amended: BTreeSet::new(),
+        added: BTreeSet::new(),
+    };
+}
+
+fn children(n: &Json) -> Vec<&Json> {
+    return n.get("children").and_then(|c| c.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Choice {
+    at: Option<String>,
+    bills: Vec<String>,
+}
+
+impl Choice {
+    fn query(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.bills.is_empty() {
+            parts.push(format!("bills={}", js_sys::encode_uri_component(&self.bills.join(","))));
+        } else if let Some(at) = &self.at {
+            parts.push(format!("at={}", js_sys::encode_uri_component(at)));
+        }
+        return if parts.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", parts.join("&"))
+        };
+    }
+}
+
+fn code(s: &str) -> El {
+    return leaf_code_inline(LeafCodeInlineArgs { text: s.into() }).root;
+}
+
+async fn content_status() -> Result<ContentStatus, JsValue> {
+    let text = js::fetch_text("content/latest.json").await?;
+    return serde_json::from_str(&text).map_err(|e| JsValue::from_str(&format!("content/latest.json: {e}")));
+}
+
+fn content_url(rel: &str) -> String {
+    let id = CONTENT.with(|c| c.borrow().as_ref().map(|(id, _)| id.clone())).expect("content loaded");
+    format!("content/{id}/{rel}")
+}
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentStatus {
+    error: Option<String>,
+    id: Option<String>,
+    ir_version: Option<u32>,
+    site_version: Option<u32>,
+}
+
+struct Data {
+    added: BTreeSet<String>,
+    amended: BTreeSet<String>,
+    by_name: BTreeMap<String, usize>,
+    dir: String,
+    export: Export,
+    index: Json,
+    laws: RefCell<BTreeMap<String, Rc<Json>>>,
+    short_names: BTreeMap<String, Vec<String>>,
+    terms: Vec<(String, String)>,
+    used_by: BTreeMap<String, Vec<String>>,
+    view: Option<horei_api::View>,
+}
+
+impl Data {
+    fn decl(&self, name: &str) -> Option<&horei_api::DeclExport> {
+        return self.by_name.get(name).map(|&i| &self.export.decls[i]);
+    }
+
+    fn has_snapshot(&self, law_id: &str) -> bool {
+        return self.instruments().iter().any(|i| i.get("law_id").and_then(|x| x.as_str()) == Some(law_id));
+    }
+
+    fn instruments(&self) -> Vec<&Json> {
+        return self
+            .index
+            .get("instruments")
+            .and_then(|i| i.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
+    }
+
+    async fn law(&self, law_id: &str) -> Result<Rc<Json>, JsValue> {
+        if let Some(l) = self.laws.borrow().get(law_id) {
+            return Ok(l.clone());
+        }
+        let text = js::fetch_text(&content_url(&format!("{}law/{law_id}.json", self.dir))).await?;
+        let v: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let rc = Rc::new(v);
+        self.laws.borrow_mut().insert(law_id.to_string(), rc.clone());
+        return Ok(rc);
+    }
+}
+
+fn data() -> Rc<Data> {
+    return DATA.with(|d| d.borrow().clone()).expect("data loaded");
+}
+
+fn decl_href(name: &str) -> String {
+    return page_href(&format!("decl/{}", js_sys::encode_uri_component(name)));
+}
+
+fn descendant_decls(n: &Json, out: &mut Vec<String>) {
+    for c in children(n) {
+        out.extend(own_decls(c));
+        descendant_decls(c, out);
+    }
+}
+
+fn egov_href(law_id: &str) -> String {
+    format!("https://laws.e-gov.go.jp/law/{law_id}")
+}
+
+fn fill_content_notice(el: &El) {
+    el.set_inner_html("");
+    let Some((shown, status)) = CONTENT.with(|c| c.borrow().clone()) else {
+        return;
+    };
+    if status.id.as_deref().is_some_and(|id| id != shown) {
+        el.append_child(&text(&format!("{} ", t("contentNew")))).unwrap();
+        let reload = link(&t("reload"), "#");
+        js::on(&reload, "click", |ev| {
+            ev.prevent_default();
+            js::window().location().reload().expect("reloading the page");
+        });
+        el.append_child(&reload).unwrap();
+    }
+    if let Some(e) = &status.error {
+        el.append_child(&note(&format!("{} ({e})", t("contentStale")))).unwrap();
+    }
+}
+
+fn find<'a>(n: &'a Json, path: &str) -> Option<&'a Json> {
+    if n.get("path").and_then(|p| p.as_str()) == Some(path) {
+        return Some(n);
+    }
+    return children(n).into_iter().find_map(|c| find(c, path));
+}
+
+fn form_href(name: &str) -> String {
+    return page_href(&format!("form/{}", js_sys::encode_uri_component(name)));
+}
+
+struct FormState {
+    inputs: RefCell<BTreeMap<String, Value>>,
+}
+
+fn go(path: &str, choice: &Choice) {
+    let _ = js::window().location().set_hash(&format!("/{path}{}", choice.query()));
+}
+
+fn inline(children: Vec<El>) -> El {
+    return cont_inline(ContInlineArgs { children: children }).root;
 }
 
 fn kind_label(kind: &str) -> String {
@@ -733,136 +354,11 @@ fn kind_label(kind: &str) -> String {
     }.to_string();
 }
 
-struct Root {
-    index: Json,
-    export: Export,
-    views: RefCell<BTreeMap<String, Rc<Data>>>,
-}
-
-struct Data {
-    index: Json,
-    export: Export,
-    by_name: BTreeMap<String, usize>,
-    short_names: BTreeMap<String, Vec<String>>,
-    used_by: BTreeMap<String, Vec<String>>,
-    terms: Vec<(String, String)>,
-    laws: RefCell<BTreeMap<String, Rc<Json>>>,
-    dir: String,
-    view: Option<horei_api::View>,
-    amended: BTreeSet<String>,
-    added: BTreeSet<String>,
-}
-
-#[derive(Clone, Default, PartialEq)]
-struct Choice {
-    at: Option<String>,
-    bills: Vec<String>,
-}
-
-impl Choice {
-    fn query(&self) -> String {
-        let mut parts = Vec::new();
-        if !self.bills.is_empty() {
-            parts.push(format!("bills={}", js_sys::encode_uri_component(&self.bills.join(","))));
-        } else if let Some(at) = &self.at {
-            parts.push(format!("at={}", js_sys::encode_uri_component(at)));
-        }
-        return if parts.is_empty() {
-            String::new()
-        } else {
-            format!("?{}", parts.join("&"))
-        };
-    }
-}
-
-thread_local!{
-    static ROOT: RefCell<Option<Rc<Root>>> = const {
-        RefCell::new(None)
-    };
-    static DATA: RefCell<Option<Rc<Data>>> = const {
-        RefCell::new(None)
-    };
-    static QUERY: RefCell<String> = const {
-        RefCell::new(String::new())
-    };
-}
-
-fn data() -> Rc<Data> {
-    return DATA.with(|d| d.borrow().clone()).expect("data loaded");
-}
-
-fn today() -> String {
-    let d = js_sys::Date::new_0();
-    format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
-}
-
-impl Root { }
-
-impl Data {
-    fn decl(&self, name: &str) -> Option<&horei_api::DeclExport> {
-        return self.by_name.get(name).map(|&i| &self.export.decls[i]);
-    }
-
-    async fn law(&self, law_id: &str) -> Result<Rc<Json>, JsValue> {
-        if let Some(l) = self.laws.borrow().get(law_id) {
-            return Ok(l.clone());
-        }
-        let text = js::fetch_text(&content_url(&format!("{}law/{law_id}.json", self.dir))).await?;
-        let v: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let rc = Rc::new(v);
-        self.laws.borrow_mut().insert(law_id.to_string(), rc.clone());
-        return Ok(rc);
-    }
-
-    fn instruments(&self) -> Vec<&Json> {
-        return self
-            .index
-            .get("instruments")
-            .and_then(|i| i.as_array())
-            .map(|a| a.iter().collect())
-            .unwrap_or_default();
-    }
-
-    fn has_snapshot(&self, law_id: &str) -> bool {
-        return self.instruments().iter().any(|i| i.get("law_id").and_then(|x| x.as_str()) == Some(law_id));
-    }
-}
-
-fn short(name: &str) -> &str {
-    return name.rsplit('.').next().unwrap_or(name);
-}
-
-fn page_href(path: &str) -> String {
-    format!("#/{path}{}", QUERY.with(|q| q.borrow().clone()))
-}
-
-fn decl_href(name: &str) -> String {
-    return page_href(&format!("decl/{}", js_sys::encode_uri_component(name)));
-}
-
-fn form_href(name: &str) -> String {
-    return page_href(&format!("form/{}", js_sys::encode_uri_component(name)));
-}
-
 fn law_href(law_id: &str, path: Option<&str>) -> String {
     return match path {
         Some(p) => page_href(&format!("law/{law_id}/{p}")),
         None => page_href(&format!("law/{law_id}")),
     };
-}
-
-fn term_text(d: &horei_api::DeclExport) -> Option<String> {
-    let term = d.term.as_ref()?;
-    if js::locale_en() {
-        if let Some((_, s)) = term.translations.iter().find(|(l, _)| l == "en") {
-            return Some(s.clone());
-        }
-    }
-    return Some(term.source.clone());
-}
-
-fn text(s: &str) -> El {
-    return leaf_text(LeafTextArgs { text: s.to_string() }).root;
 }
 
 fn link(text: &str, href: &str) -> El {
@@ -873,31 +369,14 @@ fn link(text: &str, href: &str) -> El {
     }).root;
 }
 
-fn code(s: &str) -> El {
-    return leaf_code_inline(LeafCodeInlineArgs { text: s.into() }).root;
-}
-
-fn note(s: &str) -> El {
-    return leaf_note(LeafNoteArgs { text: s.into() }).root;
-}
-
-fn inline(children: Vec<El>) -> El {
-    return cont_inline(ContInlineArgs { children: children }).root;
-}
-
-fn par(children: Vec<El>) -> El {
-    return cont_par(ContParArgs { children: children }).root;
-}
-
-fn stack(children: Vec<El>) -> El {
-    return cont_stack(ContStackArgs { children: children }).root;
-}
-
-fn section(title: &str, body: El) -> El {
-    return cont_section(ContSectionArgs {
-        title: title.into(),
-        body: body,
+fn link_code(name: &str) -> El {
+    let a = leaf_link(LeafLinkArgs {
+        text: String::new(),
+        href: decl_href(name),
+        title: None,
     }).root;
+    a.append_child(&code(name)).unwrap();
+    return a;
 }
 
 fn link_lean(d: &Data, src: &str, self_name: &str) -> Vec<El> {
@@ -922,18 +401,37 @@ fn link_lean(d: &Data, src: &str, self_name: &str) -> Vec<El> {
     return out;
 }
 
-fn link_code(name: &str) -> El {
-    let a = leaf_link(LeafLinkArgs {
-        text: String::new(),
-        href: decl_href(name),
-        title: None,
-    }).root;
-    a.append_child(&code(name)).unwrap();
-    return a;
+fn node_label(n: &Json) -> String {
+    return ["title", "caption"]
+        .iter()
+        .filter_map(|k| n.get(*k).and_then(|v| v.as_str()))
+        .collect::<Vec<_>>()
+        .join("　");
 }
 
-fn egov_href(law_id: &str) -> String {
-    format!("https://laws.e-gov.go.jp/law/{law_id}")
+fn note(s: &str) -> El {
+    return leaf_note(LeafNoteArgs { text: s.into() }).root;
+}
+
+fn note_inline(s: &str) -> El {
+    return leaf_pill(LeafPillArgs {
+        text: s.into(),
+        title: None,
+    }).root;
+}
+
+fn own_decls(n: &Json) -> Vec<String> {
+    return n.get("decls").and_then(|x| x.as_array()).map(|a| {
+        return a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    }).unwrap_or_default();
+}
+
+fn page_href(path: &str) -> String {
+    format!("#/{path}{}", QUERY.with(|q| q.borrow().clone()))
+}
+
+fn par(children: Vec<El>) -> El {
+    return cont_par(ContParArgs { children: children }).root;
 }
 
 fn provision_link(p: &horei_api::Provision) -> El {
@@ -955,225 +453,341 @@ fn provision_link(p: &horei_api::Provision) -> El {
     return link(&format!("{title} {path}"), &law_href(&p.instrument.law_id, Some(&path)));
 }
 
-fn term_card(decl: &str, term: &horei_api::Term, provision: Option<&horei_api::Provision>, explain: bool) -> El {
-    let key: &'static str = match term.status {
-        TermStatus::Defined => "defined",
-        TermStatus::OpenTextured => "open",
-        TermStatus::Delegated => "delegated",
-        TermStatus::External => "external",
+type Redraw = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set: Setter) -> El {
+    let set: Setter = if matches!(f.kind, FieldKind::Record { .. }) {
+        set
+    } else {
+        let (asked, path) = (asked.clone(), path.to_string());
+        Rc::new(move |v| {
+            asked.touched.borrow_mut().insert(path.clone());
+            set(v)
+        })
     };
-    let note = match term.status {
-        _ if !explain => None,
-        TermStatus::Defined => None,
-        TermStatus::OpenTextured => Some(t("termNoteOpen")),
-        TermStatus::Delegated => Some(t("termNoteDelegated")),
-        TermStatus::External => Some(t("termNoteExternal")),
+    let control: El = match &f.kind {
+        FieldKind::Bool => select(&[("true", t("yes")), ("false", t("no"))], true, move |v| {
+            set(match v.as_str() {
+                "true" => Some(Value::Bool(true)),
+                "false" => Some(Value::Bool(false)),
+                _ => None,
+            })
+        }),
+        FieldKind::Nat | FieldKind::Int | FieldKind::Rat => {
+            let numeric_kind = f.kind.clone();
+            let placeholder = match f.kind {
+                FieldKind::Rat => "integer, decimal, or numerator/denominator",
+                _ => "integer",
+            };
+            let i = input_text(InputTextArgs {
+                kind: "text".into(),
+                placeholder: Some(placeholder.into()),
+                value: None,
+                size: 0.0,
+            }).root;
+            let i2 = i.clone();
+            js::on(&i, "input", move |_| {
+                let value = js::input_value(&i2);
+                let value = value.trim();
+                set(match numeric_kind {
+                    FieldKind::Nat => value.parse().ok().map(Value::Nat),
+                    FieldKind::Int => value.parse().ok().map(Value::Int),
+                    FieldKind::Rat => value.parse().ok().map(Value::Rat),
+                    _ => unreachable!(),
+                })
+            });
+            i
+        },
+        FieldKind::Date => {
+            let i = input_text(InputTextArgs {
+                kind: "date".into(),
+                placeholder: None,
+                value: None,
+                size: 0.0,
+            }).root;
+            let i2 = i.clone();
+            js::on(&i, "input", move |_| {
+                let v = js::input_value(&i2);
+                let parts: Vec<u64> = v.split('-').filter_map(|p| p.parse().ok()).collect();
+                set(if parts.len() == 3 {
+                    Some(Value::Date(horei_api::Date {
+                        year: parts[0],
+                        month: parts[1],
+                        day: parts[2],
+                    }))
+                } else {
+                    None
+                });
+            });
+            i
+        },
+        FieldKind::Enum { ty, args, ctors } => {
+            let ty = ty.clone();
+            let args = args.clone();
+            let opts: Vec<(&str, String)> = ctors.iter().map(|c| {
+                return (
+                    c.name.as_str(),
+                    c.doc.as_ref().map(|doc| format!("{} — {doc}", c.name)).unwrap_or_else(|| c.name.clone()),
+                );
+            }).collect();
+            let selected = Rc::new(RefCell::new(String::new()));
+            let values: Rc<RefCell<Vec<Option<Value>>>> = Rc::new(RefCell::new(Vec::new()));
+            let sub = stack(vec![]);
+            let emit: Rc<dyn Fn()> = {
+                let (set, ty, selected, values) = (set.clone(), ty.clone(), selected.clone(), values.clone());
+                Rc::new(move || {
+                    let name = selected.borrow().clone();
+                    set(if name.is_empty() {
+                        None
+                    } else {
+                        Some(Value::Ctor {
+                            ty: ty.clone(),
+                            name: name,
+                            args: values
+                                .borrow()
+                                .iter()
+                                .map(|value| value.clone().unwrap_or(Value::Unknown))
+                                .collect(),
+                        })
+                    })
+                })
+            };
+            let sel = {
+                let (d, asked, ctors, selected, values, sub, emit, path, args) =
+                    (
+                        d.clone(),
+                        asked.clone(),
+                        ctors.clone(),
+                        selected.clone(),
+                        values.clone(),
+                        sub.clone(),
+                        emit.clone(),
+                        path.to_string(),
+                        args.clone(),
+                    );
+                select(&opts, true, move |name| {
+                    *selected.borrow_mut() = name.clone();
+                    let field_count =
+                        ctors.iter().find(|ctor| ctor.name == name).map(|ctor| ctor.fields.len()).unwrap_or(0);
+                    *values.borrow_mut() = vec![
+                        None;
+                        field_count
+                    ];
+                    sub.set_inner_html("");
+                    if !name.is_empty() {
+                        match Interpreter::new(&d.export).constructor_form(&ty, &args, &name) {
+                            Ok(fields) => {
+                                for (i, field) in fields.into_iter().enumerate() {
+                                    let (values, emit) = (values.clone(), emit.clone());
+                                    let set_field: Setter = Rc::new(move |value| {
+                                        if let Some(slot) = values.borrow_mut().get_mut(i) {
+                                            *slot = value;
+                                        }
+                                        emit();
+                                    });
+                                    sub
+                                        .append_child(
+                                            &render_field(&d, &asked, &field, &format!("{path}[{i}]"), set_field),
+                                        )
+                                        .unwrap();
+                                }
+                            },
+                            Err(error) => {
+                                sub.append_child(&leaf_pre(LeafPreArgs { text: error.to_string() }).root).unwrap();
+                            },
+                        }
+                    }
+                    emit();
+                })
+            };
+            cont_control_group(ContControlGroupArgs { children: vec![sel, sub] }).root
+        },
+        FieldKind::Option { inner } => {
+            let inner_val: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+            let mode: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+            let sub = stack(vec![]);
+            js::set_hidden(&sub, true);
+            let emit: Rc<dyn Fn()> = {
+                let (set, inner_val, mode) = (set.clone(), inner_val.clone(), mode.clone());
+                Rc::new(move || match mode.borrow().as_str() {
+                    "none" => set(Some(Value::None)),
+                    "some" => set(
+                        Some(Value::Some(Box::new(inner_val.borrow().clone().unwrap_or(Value::Unknown)))),
+                    ),
+                    _ => set(None),
+                })
+            };
+            let sel = {
+                let (sub, mode, emit) = (sub.clone(), mode.clone(), emit.clone());
+                select(&[("none", t("optNone")), ("some", t("optSome"))], true, move |v| {
+                    js::set_hidden(&sub, v != "some");
+                    *mode.borrow_mut() = v;
+                    emit();
+                })
+            };
+            let inner_set: Setter = {
+                let (inner_val, emit) = (inner_val.clone(), emit.clone());
+                Rc::new(move |v| {
+                    *inner_val.borrow_mut() = v;
+                    emit();
+                })
+            };
+            sub.append_child(&render_field(d, asked, inner, &format!("{path}?"), inner_set)).unwrap();
+            cont_control_group(ContControlGroupArgs { children: vec![sel, sub] }).root
+        },
+        FieldKind::List { elem } => {
+            let items: Rc<RefCell<Vec<Option<Value>>>> = Rc::new(RefCell::new(Vec::new()));
+            let known = Rc::new(RefCell::new(false));
+            let editor = cont_list_editor(ContListEditorArgs { add_label: t("add") });
+            js::set_hidden(&editor.root, true);
+            let emit: Rc<dyn Fn()> = {
+                let (set, items, known) = (set.clone(), items.clone(), known.clone());
+                Rc::new(move || {
+                    if *known.borrow() {
+                        set(
+                            Some(
+                                Value::List(
+                                    items.borrow().iter().map(|v| v.clone().unwrap_or(Value::Unknown)).collect(),
+                                ),
+                            ),
+                        )
+                    } else {
+                        set(None)
+                    }
+                })
+            };
+            let redraw: Redraw = Rc::new(RefCell::new(None));
+            {
+                let (d, asked, elem, f_name, path, items, emit, redraw_ref, items_el) =
+                    (
+                        d.clone(),
+                        asked.clone(),
+                        (**elem).clone(),
+                        f.name.clone(),
+                        path.to_string(),
+                        items.clone(),
+                        emit.clone(),
+                        redraw.clone(),
+                        editor.items.clone(),
+                    );
+                let f = Rc::new(move || {
+                    items_el.set_inner_html("");
+                    let n = items.borrow().len();
+                    for i in 0 .. n {
+                        let (items_i, emit_i) = (items.clone(), emit.clone());
+                        let set_i: Setter = Rc::new(move |v| {
+                            if let Some(slot) = items_i.borrow_mut().get_mut(i) {
+                                *slot = v;
+                            }
+                            emit_i();
+                        });
+                        let mut sub = elem.clone();
+                        sub.name = format!("{f_name}[{i}]");
+                        let body = render_field(&d, &asked, &sub, &format!("{path}[{i}]"), set_i);
+                        let row = cont_list_row(ContListRowArgs {
+                            remove_label: t("remove"),
+                            body: body,
+                        });
+                        let (items_r, emit_r, redraw_r) = (items.clone(), emit.clone(), redraw_ref.clone());
+                        js::on(&row.remove, "click", move |_| {
+                            items_r.borrow_mut().remove(i);
+                            if let Some(r) = redraw_r.borrow().clone() {
+                                r();
+                            }
+                            emit_r();
+                        });
+                        items_el.append_child(&row.root).unwrap();
+                    }
+                });
+                *redraw.borrow_mut() = Some(f);
+            }
+            {
+                let (items, emit, redraw) = (items.clone(), emit.clone(), redraw.clone());
+                js::on(&editor.add, "click", move |_| {
+                    items.borrow_mut().push(None);
+                    if let Some(r) = redraw.borrow().clone() {
+                        r();
+                    }
+                    emit();
+                });
+            }
+            let sel = {
+                let (root, known, emit) = (editor.root.clone(), known.clone(), emit.clone());
+                select(&[("known", t("known"))], true, move |v| {
+                    *known.borrow_mut() = v == "known";
+                    js::set_hidden(&root, v != "known");
+                    emit();
+                })
+            };
+            cont_control_group(ContControlGroupArgs { children: vec![sel, editor.root] }).root
+        },
+        FieldKind::Record { ty, fields } => {
+            let values: Rc<RefCell<BTreeMap<String, Value>>> = Rc::new(RefCell::new(BTreeMap::new()));
+            let ty = ty.clone();
+            let emit: Rc<dyn Fn()> = {
+                let (set, values, ty) = (set.clone(), values.clone(), ty.clone());
+                Rc::new(move || {
+                    set(Some(Value::Record {
+                        ty: ty.clone(),
+                        fields: values.borrow().clone(),
+                    }))
+                })
+            };
+            let mut kids = Vec::new();
+            for sub in fields {
+                let (values, emit, key) = (values.clone(), emit.clone(), sub.name.clone());
+                let set_sub: Setter = Rc::new(move |v| {
+                    match v {
+                        Some(v) => values.borrow_mut().insert(key.clone(), v),
+                        None => values.borrow_mut().remove(&key),
+                    };
+                    emit();
+                });
+                kids.push(render_field(d, asked, sub, &format!("{path}.{}", sub.name), set_sub));
+            }
+            emit();
+            return cont_fieldset(ContFieldsetArgs {
+                legend: f.name.clone(),
+                tag: Some(ty),
+                doc: f.doc.clone(),
+                children: kids,
+                path: path.to_string(),
+            }).root;
+        },
     };
-    return leaf_term_card(LeafTermCardArgs {
-        term: term.source.clone(),
-        translation: term
-            .translations
-            .iter()
-            .find(|(l, _)| l == "en")
-            .or_else(|| term.translations.first())
-            .map(|(_, s)| s.clone()),
-        href: decl_href(decl),
-        status: key.into(),
-        status_label: t(key),
-        cite: provision.map(provision_link),
-        note: note,
+    let source = f.fact.as_ref().map(|fact| {
+        let mut parts =
+            vec![
+                text(&format!("{}: ", t("declaredIn"))),
+                link_code(&fact.owner),
+                code(&format!(".{}", fact.field)),
+            ];
+        if let Some(p) = d.decl(&fact.owner).and_then(|o| o.provision.as_ref()) {
+            parts.push(text(" — "));
+            parts.push(provision_link(p));
+        }
+        return inline(parts);
+    });
+    return cont_form_field(ContFormFieldArgs {
+        name: f.name.clone(),
+        doc: f.doc.clone(),
+        terms: f.terms.iter().enumerate().map(|(i, ft)| {
+            let last = !f.terms[i + 1..].iter().any(|later| later.term.status == ft.term.status);
+            return term_card(&ft.decl, &ft.term, ft.provision.as_ref(), last);
+        }).collect(),
+        source: source,
+        control: control,
+        path: path.to_string(),
     }).root;
 }
 
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn start() {
-    std::panic::set_hook(Box::new(|info| {
-        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&info.to_string()));
-    }));
-    wasm_bindgen_futures::spawn_local(async move {
-        let body = js::document().body().expect("body");
-        body.set_inner_html("");
-        body.append_child(&note(&t("loading"))).unwrap();
-        let loaded: Result<Root, JsValue> = async {
-            let status = content_status().await?;
-            let Some(id) = status.id.clone() else {
-                return Err(
-                    JsValue::from_str(
-                        &format!(
-                            "No corpus content is available: {}",
-                            status.error.as_deref().unwrap_or("the server gave no reason")
-                        ),
-                    ),
-                );
-            };
-            if let Some(v) = status.ir_version.filter(|v| *v > horei_api::IR_VERSION) {
-                return Err(
-                    JsValue::from_str(
-                        &format!(
-                            "The content is in export format {v}, but this page reads up to {}; reload to get the newer page.",
-                            horei_api::IR_VERSION
-                        ),
-                    ),
-                );
-            }
-            if let Some(v) = status.site_version.filter(|v| *v > horei_api::SITE_VERSION) {
-                return Err(
-                    JsValue::from_str(
-                        &format!(
-                            "The content is in data format {v}, but this page reads up to {}; reload to get the newer page.",
-                            horei_api::SITE_VERSION
-                        ),
-                    ),
-                );
-            }
-            CONTENT.with(|c| *c.borrow_mut() = Some((id, status)));
-            let index_text = js::fetch_text(&content_url("index.json")).await?;
-            let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
-            let index: Json = serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            return Ok(Root {
-                index: index,
-                export: export,
-                views: RefCell::new(BTreeMap::new()),
-            });
-        }.await;
-        match loaded {
-            Ok(r) => ROOT.with(|s| *s.borrow_mut() = Some(Rc::new(r))),
-            Err(e) => {
-                body.set_inner_html("");
-                body.append_child(&leaf_pre(LeafPreArgs { text: js::error_text(&e) }).root).unwrap();
-                return;
-            },
-        }
-        wasm_bindgen_futures::spawn_local(async {
-            loop {
-                {
-                    let ms: i32 = 5 * 60 * 1000;
-                    let p = js_sys::Promise::new(&mut |resolve, _| {
-                        js::window()
-                            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
-                            .expect("setTimeout");
-                    });
-                    wasm_bindgen_futures::JsFuture::from(p).await.expect("a timer promise only resolves");
-                }
-                let update = content_status().await;
-                let failure = match update {
-                    Ok(status) => {
-                        CONTENT.with(|c| {
-                            if let Some((_, s)) = c.borrow_mut().as_mut() {
-                                *s = status;
-                            }
-                        });
-                        None
-                    },
-                    Err(e) => Some(format!("{}: {}", t("contentCheckFailed"), js::error_text(&e))),
-                };
-                if let Some(el) = js::document().get_element_by_id("content-status") {
-                    fill_content_notice(&el);
-                    if let Some(f) = failure {
-                        el.append_child(&note(&f)).unwrap();
-                    }
-                }
-            }
-        });
-        {
-            let target: &web_sys::EventTarget = &js::window();
-            let event: &str = "hashchange";
-            let f = |_: web_sys::Event| {
-                wasm_bindgen_futures::spawn_local(route())
-            };
-            let c = js::Listener::new(f);
-            target.add_event_listener_with_callback(event, c.as_ref().unchecked_ref()).expect("listener");
-            js::APP_CLOSURES.with(|v| v.borrow_mut().push(c));
-        }
-        route().await;
-    });
+struct Root {
+    export: Export,
+    index: Json,
+    views: RefCell<BTreeMap<String, Rc<Data>>>,
 }
 
-#[derive(Clone, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ContentStatus {
-    id: Option<String>,
-    ir_version: Option<u32>,
-    site_version: Option<u32>,
-    error: Option<String>,
-}
-
-thread_local!{
-    static CONTENT: RefCell<Option<(String, ContentStatus)>> = const {
-        RefCell::new(None)
-    };
-}
-
-fn content_url(rel: &str) -> String {
-    let id = CONTENT.with(|c| c.borrow().as_ref().map(|(id, _)| id.clone())).expect("content loaded");
-    format!("content/{id}/{rel}")
-}
-
-async fn content_status() -> Result<ContentStatus, JsValue> {
-    let text = js::fetch_text("content/latest.json").await?;
-    return serde_json::from_str(&text).map_err(|e| JsValue::from_str(&format!("content/latest.json: {e}")));
-}
-
-fn fill_content_notice(el: &El) {
-    el.set_inner_html("");
-    let Some((shown, status)) = CONTENT.with(|c| c.borrow().clone()) else {
-        return;
-    };
-    if status.id.as_deref().is_some_and(|id| id != shown) {
-        el.append_child(&text(&format!("{} ", t("contentNew")))).unwrap();
-        let reload = link(&t("reload"), "#");
-        js::on(&reload, "click", |ev| {
-            ev.prevent_default();
-            js::window().location().reload().expect("reloading the page");
-        });
-        el.append_child(&reload).unwrap();
-    }
-    if let Some(e) = &status.error {
-        el.append_child(&note(&format!("{} ({e})", t("contentStale")))).unwrap();
-    }
-}
-
-fn build(export: Export, index: Json, dir: String) -> Data {
-    let mut by_name = BTreeMap::new();
-    let mut short_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut terms = Vec::new();
-    for (i, d) in export.decls.iter().enumerate() {
-        by_name.insert(d.name.clone(), i);
-        short_names.entry(short(&d.name).to_string()).or_default().push(d.name.clone());
-        for dep in &d.deps {
-            used_by.entry(dep.clone()).or_default().push(d.name.clone());
-        }
-        if let Some(term) = &d.term {
-            terms.push((term.source.clone(), d.name.clone()));
-        }
-    }
-    terms.sort_by_key(|(s, _)| std::cmp::Reverse(s.chars().count()));
-    return Data {
-        index: index,
-        export: export,
-        by_name: by_name,
-        short_names: short_names,
-        used_by: used_by,
-        terms: terms,
-        laws: RefCell::new(BTreeMap::new()),
-        dir: dir,
-        view: None,
-        amended: BTreeSet::new(),
-        added: BTreeSet::new(),
-    };
-}
-
-enum Shown {
-    View(Option<String>),
-    Conflict(horei_api::Conflict),
-    NotBuilt,
-}
-
-fn go(path: &str, choice: &Choice) {
-    let _ = js::window().location().set_hash(&format!("/{path}{}", choice.query()));
-}
+impl Root { }
 
 async fn route() {
     {
@@ -2183,56 +1797,828 @@ async fn route() {
     }
 }
 
-fn note_inline(s: &str) -> El {
-    return leaf_pill(LeafPillArgs {
-        text: s.into(),
-        title: None,
+fn section(title: &str, body: El) -> El {
+    return cont_section(ContSectionArgs {
+        title: title.into(),
+        body: body,
     }).root;
 }
 
-fn node_label(n: &Json) -> String {
-    return ["title", "caption"]
-        .iter()
-        .filter_map(|k| n.get(*k).and_then(|v| v.as_str()))
-        .collect::<Vec<_>>()
-        .join("　");
-}
-
-fn children(n: &Json) -> Vec<&Json> {
-    return n.get("children").and_then(|c| c.as_array()).map(|a| a.iter().collect()).unwrap_or_default();
-}
-
-fn find<'a>(n: &'a Json, path: &str) -> Option<&'a Json> {
-    if n.get("path").and_then(|p| p.as_str()) == Some(path) {
-        return Some(n);
-    }
-    return children(n).into_iter().find_map(|c| find(c, path));
-}
-
-fn own_decls(n: &Json) -> Vec<String> {
-    return n.get("decls").and_then(|x| x.as_array()).map(|a| {
-        return a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-    }).unwrap_or_default();
-}
-
-fn descendant_decls(n: &Json, out: &mut Vec<String>) {
-    for c in children(n) {
-        out.extend(own_decls(c));
-        descendant_decls(c, out);
-    }
+fn select(values: &[(&str, String)], unknown: bool, on_change: impl Fn(String) + 'static) -> El {
+    let sel = input_select(InputSelectArgs {
+        values: values.iter().map(|(v, _)| v.to_string()).collect(),
+        labels: values.iter().map(|(_, l)| l.clone()).collect(),
+        unknown_label: if unknown {
+            Some(t("unknown"))
+        } else {
+            None
+        },
+    }).root;
+    let sel2 = sel.clone();
+    js::on(&sel, "change", move |_| on_change(js::input_value(&sel2)));
+    return sel;
 }
 
 type Setter = Rc<dyn Fn(Option<Value>)>;
-type Redraw = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
-struct FormState {
-    inputs: RefCell<BTreeMap<String, Value>>,
+fn short(name: &str) -> &str {
+    return name.rsplit('.').next().unwrap_or(name);
 }
 
-#[derive(Default)]
-struct Asked {
-    touched: RefCell<BTreeSet<String>>,
-    show_all: Cell<bool>,
+enum Shown {
+    Conflict(horei_api::Conflict),
+    NotBuilt,
+    View(Option<String>),
+}
+
+fn stack(children: Vec<El>) -> El {
+    return cont_stack(ContStackArgs { children: children }).root;
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    std::panic::set_hook(Box::new(|info| {
+        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&info.to_string()));
+    }));
+    wasm_bindgen_futures::spawn_local(async move {
+        let body = js::document().body().expect("body");
+        body.set_inner_html("");
+        body.append_child(&note(&t("loading"))).unwrap();
+        let loaded: Result<Root, JsValue> = async {
+            let status = content_status().await?;
+            let Some(id) = status.id.clone() else {
+                return Err(
+                    JsValue::from_str(
+                        &format!(
+                            "No corpus content is available: {}",
+                            status.error.as_deref().unwrap_or("the server gave no reason")
+                        ),
+                    ),
+                );
+            };
+            if let Some(v) = status.ir_version.filter(|v| *v > horei_api::IR_VERSION) {
+                return Err(
+                    JsValue::from_str(
+                        &format!(
+                            "The content is in export format {v}, but this page reads up to {}; reload to get the newer page.",
+                            horei_api::IR_VERSION
+                        ),
+                    ),
+                );
+            }
+            if let Some(v) = status.site_version.filter(|v| *v > horei_api::SITE_VERSION) {
+                return Err(
+                    JsValue::from_str(
+                        &format!(
+                            "The content is in data format {v}, but this page reads up to {}; reload to get the newer page.",
+                            horei_api::SITE_VERSION
+                        ),
+                    ),
+                );
+            }
+            CONTENT.with(|c| *c.borrow_mut() = Some((id, status)));
+            let index_text = js::fetch_text(&content_url("index.json")).await?;
+            let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
+            let index: Json = serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            return Ok(Root {
+                index: index,
+                export: export,
+                views: RefCell::new(BTreeMap::new()),
+            });
+        }.await;
+        match loaded {
+            Ok(r) => ROOT.with(|s| *s.borrow_mut() = Some(Rc::new(r))),
+            Err(e) => {
+                body.set_inner_html("");
+                body.append_child(&leaf_pre(LeafPreArgs { text: js::error_text(&e) }).root).unwrap();
+                return;
+            },
+        }
+        wasm_bindgen_futures::spawn_local(async {
+            loop {
+                {
+                    let ms: i32 = 5 * 60 * 1000;
+                    let p = js_sys::Promise::new(&mut |resolve, _| {
+                        js::window()
+                            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+                            .expect("setTimeout");
+                    });
+                    wasm_bindgen_futures::JsFuture::from(p).await.expect("a timer promise only resolves");
+                }
+                let update = content_status().await;
+                let failure = match update {
+                    Ok(status) => {
+                        CONTENT.with(|c| {
+                            if let Some((_, s)) = c.borrow_mut().as_mut() {
+                                *s = status;
+                            }
+                        });
+                        None
+                    },
+                    Err(e) => Some(format!("{}: {}", t("contentCheckFailed"), js::error_text(&e))),
+                };
+                if let Some(el) = js::document().get_element_by_id("content-status") {
+                    fill_content_notice(&el);
+                    if let Some(f) = failure {
+                        el.append_child(&note(&f)).unwrap();
+                    }
+                }
+            }
+        });
+        {
+            let target: &web_sys::EventTarget = &js::window();
+            let event: &str = "hashchange";
+            let f = |_: web_sys::Event| {
+                wasm_bindgen_futures::spawn_local(route())
+            };
+            let c = js::Listener::new(f);
+            target.add_event_listener_with_callback(event, c.as_ref().unchecked_ref()).expect("listener");
+            js::APP_CLOSURES.with(|v| v.borrow_mut().push(c));
+        }
+        route().await;
+    });
+}
+
+fn t(key: &str) -> String {
+    let en = js::locale_en();
+    let s = match key {
+        "footer" => {
+            if en {
+                "Japanese law encoded in Lean 4; every definition is tied to an article, paragraph or item of the e-Gov XML."
+            } else {
+                "Lean 4 で符号化した日本法。各定義は e-Gov 法令 XML の条・項・号に対応する。"
+            }
+        },
+        "laws" => {
+            if en {
+                "Laws"
+            } else {
+                "法令"
+            }
+        },
+        "decls" => {
+            if en {
+                "declarations"
+            } else {
+                "定義"
+            }
+        },
+        "vectors" => {
+            if en {
+                "test cases"
+            } else {
+                "検証ケース"
+            }
+        },
+        "coverage" => {
+            if en {
+                "coverage"
+            } else {
+                "符号化率"
+            }
+        },
+        "cited" => {
+            if en {
+                "cited"
+            } else {
+                "直接引用"
+            }
+        },
+        "covered" => {
+            if en {
+                "covered by parent"
+            } else {
+                "上位で引用"
+            }
+        },
+        "partial" => {
+            if en {
+                "partly cited"
+            } else {
+                "一部引用"
+            }
+        },
+        "none" => {
+            if en {
+                "not encoded"
+            } else {
+                "未符号化"
+            }
+        },
+        "lean" => "Lean",
+        "notYet" => {
+            if en {
+                "This provision is not encoded yet."
+            } else {
+                "この条項はまだ符号化されていません。"
+            }
+        },
+        "provision" => {
+            if en {
+                "Provision"
+            } else {
+                "条項"
+            }
+        },
+        "term" => {
+            if en {
+                "Term"
+            } else {
+                "用語"
+            }
+        },
+        "applies" => {
+            if en {
+                "Applies (準用)"
+            } else {
+                "準用"
+            }
+        },
+        "module" => {
+            if en {
+                "Module"
+            } else {
+                "モジュール"
+            }
+        },
+        "kind" => {
+            if en {
+                "Kind"
+            } else {
+                "種別"
+            }
+        },
+        "deps" => {
+            if en {
+                "Depends on"
+            } else {
+                "参照している定義"
+            }
+        },
+        "usedBy" => {
+            if en {
+                "Used by"
+            } else {
+                "参照されている定義"
+            }
+        },
+        "source" => {
+            if en {
+                "Lean source"
+            } else {
+                "Lean ソース"
+            }
+        },
+        "form" => {
+            if en {
+                "Evaluate"
+            } else {
+                "判定フォーム"
+            }
+        },
+        "openForm" => {
+            if en {
+                "Evaluate this rule"
+            } else {
+                "この規定を判定する"
+            }
+        },
+        "graph" => {
+            if en {
+                "Dependency graph"
+            } else {
+                "依存グラフ"
+            }
+        },
+        "noIr" => {
+            if en {
+                "not evaluable"
+            } else {
+                "評価不可"
+            }
+        },
+        "result" => {
+            if en {
+                "Result"
+            } else {
+                "結果"
+            }
+        },
+        "true" => {
+            if en {
+                "Applies (true)"
+            } else {
+                "該当する（真）"
+            }
+        },
+        "false" => {
+            if en {
+                "Does not apply (false)"
+            } else {
+                "該当しない（偽）"
+            }
+        },
+        "unknownResult" => {
+            if en {
+                "More information needed"
+            } else {
+                "追加の情報が必要です"
+            }
+        },
+        "notApplicable" => {
+            if en {
+                "N/A under the encoded rules"
+            } else {
+                "符号化済みの規則では対象外"
+            }
+        },
+        "needed" => {
+            if en {
+                "Waiting for input"
+            } else {
+                "入力待ち"
+            }
+        },
+        "consulted" => {
+            if en {
+                "Rules consulted"
+            } else {
+                "参照した規定"
+            }
+        },
+        "unknown" => {
+            if en {
+                "unknown"
+            } else {
+                "未入力"
+            }
+        },
+        "yes" => {
+            if en {
+                "yes"
+            } else {
+                "はい"
+            }
+        },
+        "no" => {
+            if en {
+                "no"
+            } else {
+                "いいえ"
+            }
+        },
+        "optNone" => {
+            if en {
+                "none"
+            } else {
+                "なし"
+            }
+        },
+        "optSome" => {
+            if en {
+                "present"
+            } else {
+                "あり"
+            }
+        },
+        "add" => {
+            if en {
+                "add"
+            } else {
+                "追加"
+            }
+        },
+        "remove" => {
+            if en {
+                "remove"
+            } else {
+                "削除"
+            }
+        },
+        "known" => {
+            if en {
+                "enter"
+            } else {
+                "入力する"
+            }
+        },
+        "open" => {
+            if en {
+                "open-textured"
+            } else {
+                "不確定概念"
+            }
+        },
+        "delegated" => {
+            if en {
+                "delegated"
+            } else {
+                "委任事項"
+            }
+        },
+        "defined" => {
+            if en {
+                "defined"
+            } else {
+                "定義語"
+            }
+        },
+        "mcp" => {
+            if en {
+                "AI integration (MCP)"
+            } else {
+                "AI 連携 (MCP)"
+            }
+        },
+        "mcpIntro" => {
+            if en {
+                "An MCP server over this corpus lets an AI assistant search statutes, read provisions with citations, inspect the Lean, and evaluate rules."
+            } else {
+                "この法令コーパスを AI アシスタントから使うための MCP サーバー。検索・条文取得・Lean 定義の参照・規定の判定ができます。"
+            }
+        },
+        "mcpUrl" => {
+            if en {
+                "Server URL"
+            } else {
+                "サーバー URL"
+            }
+        },
+        "mcpHosted" => {
+            if en {
+                "Connect to the hosted server"
+            } else {
+                "ホスト版に接続"
+            }
+        },
+        "mcpLocal" => {
+            if en {
+                "Run locally"
+            } else {
+                "ローカルで実行"
+            }
+        },
+        "mcpLocalIntro" => {
+            if en {
+                "Build the repository and start it over stdio."
+            } else {
+                "リポジトリをビルドし、stdio で起動します。"
+            }
+        },
+        "mcpClaudeDesktop" => {
+            if en {
+                "Claude Desktop / claude.ai: Settings → Connectors → Add custom connector → paste the URL above."
+            } else {
+                "Claude Desktop / claude.ai: 設定 → コネクタ → カスタムコネクタを追加 → 上の URL を貼り付け。"
+            }
+        },
+        "mcpOther" => {
+            if en {
+                "Other clients: paste this configuration."
+            } else {
+                "その他のクライアント: 以下の設定を貼り付け。"
+            }
+        },
+        "copy" => {
+            if en {
+                "copy"
+            } else {
+                "コピー"
+            }
+        },
+        "ai" => {
+            if en {
+                "AI assistant (bring your own key)"
+            } else {
+                "AI アシスタント (自分のキーで)"
+            }
+        },
+        "aiIntro" => {
+            if en {
+                "Enter an Anthropic API key and Claude is called directly from this page. The key lives only until the tab closes; the tools (search, provisions, evaluation) all run in the browser. Usage is billed to your key."
+            } else {
+                "Anthropic API キーを入力すると、このページから直接 Claude を呼び出します。キーはタブを閉じるまでだけ保持され、ツール（検索・条文・判定）はすべてブラウザ内で実行されます。利用料金はご自身のキーに課金されます。"
+            }
+        },
+        "aiPlaceholder" => {
+            if en {
+                "Ask a question (Ctrl+Enter to send)"
+            } else {
+                "質問を入力（Ctrl+Enter で送信）"
+            }
+        },
+        "send" => {
+            if en {
+                "Send"
+            } else {
+                "送信"
+            }
+        },
+        "you" => {
+            if en {
+                "You"
+            } else {
+                "あなた"
+            }
+        },
+        "aiNoKey" => {
+            if en {
+                "Enter an API key first."
+            } else {
+                "API キーを入力してください。"
+            }
+        },
+        "loading" => {
+            if en {
+                "loading…"
+            } else {
+                "読み込み中…"
+            }
+        },
+        "contentStale" => {
+            if en {
+                "The latest published content cannot be shown; this is an earlier version."
+            } else {
+                "最新の公開内容を表示できません。表示しているのは以前の版です。"
+            }
+        },
+        "contentNew" => {
+            if en {
+                "Newer content has been published."
+            } else {
+                "新しい内容が公開されました。"
+            }
+        },
+        "contentCheckFailed" => {
+            if en {
+                "Checking for newer content failed"
+            } else {
+                "新しい内容の確認に失敗しました"
+            }
+        },
+        "reload" => {
+            if en {
+                "Reload"
+            } else {
+                "再読み込み"
+            }
+        },
+        "lawsFailed" => {
+            if en {
+                "Some statutes could not be loaded, so the assistant cannot search them"
+            } else {
+                "一部の法令を読み込めなかったため、アシスタントはそれらを検索できません"
+            }
+        },
+        "notFound" => {
+            if en {
+                "not found"
+            } else {
+                "見つかりません"
+            }
+        },
+        "external" => {
+            if en {
+                "external"
+            } else {
+                "外部用語"
+            }
+        },
+        "termNoteExternal" => {
+            if en {
+                "Not defined by the law that uses it. Its own law is not encoded yet, so it is asked directly; once that law is encoded, the finer questions take its place."
+            } else {
+                "これを用いる法令には定義がない用語。根拠となる法令が未符号化のため直接お尋ねします。符号化されれば、より細かい質問に置き換わります。"
+            }
+        },
+        "termNoteDelegated" => {
+            if en {
+                "Left to another instrument (a Cabinet Order or Ordinance) that is not encoded yet, so it is asked directly."
+            } else {
+                "他の法令（政令・府省令）に委任されており、委任先が未符号化のため直接お尋ねします。"
+            }
+        },
+        "termNoteOpen" => {
+            if en {
+                "The law leaves this to judgment. No answer can be derived, so it is asked directly."
+            } else {
+                "法令が判断に委ねている概念。答えを導けないため直接お尋ねします。"
+            }
+        },
+        "notInCorpus" => {
+            if en {
+                "not in the corpus yet"
+            } else {
+                "未収録"
+            }
+        },
+        "declaredIn" => {
+            if en {
+                "Asked as"
+            } else {
+                "質問の出所"
+            }
+        },
+        "next" => {
+            if en {
+                "Next questions"
+            } else {
+                "次の質問"
+            }
+        },
+        "remaining" => {
+            if en {
+                "inputs may still matter"
+            } else {
+                "件の入力が結論に関わる可能性があります"
+            }
+        },
+        "showAll" => {
+            if en {
+                "Show every input"
+            } else {
+                "すべての入力を表示"
+            }
+        },
+        "showAsked" => {
+            if en {
+                "Show only what is asked"
+            } else {
+                "質問中の入力のみ表示"
+            }
+        },
+        "formIntro" => {
+            if en {
+                "Only the questions that can still change the result are shown. A question that depends on an earlier answer appears once that answer is given."
+            } else {
+                "結論を左右しうる質問だけを表示します。前の回答に依存する質問は、その回答の後に現れます。"
+            }
+        },
+        "asOf" => {
+            if en {
+                "Law as of"
+            } else {
+                "基準日"
+            }
+        },
+        "bills" => {
+            if en {
+                "Bills"
+            } else {
+                "法案"
+            }
+        },
+        "stateBase" => {
+            if en {
+                "The law as first encoded"
+            } else {
+                "最初に符号化した時点の法令"
+            }
+        },
+        "stateFrom" => {
+            if en {
+                "in force from"
+            } else {
+                "施行"
+            }
+        },
+        "stateBills" => {
+            if en {
+                "Enacted law with"
+            } else {
+                "成立済みの法令 + 法案:"
+            }
+        },
+        "billsNote" => {
+            if en {
+                "Bills are applied to enacted law as it will stand once every amendment already passed has taken effect; the date is not used."
+            } else {
+                "法案は、成立済みの改正がすべて施行された後の法令に適用します（基準日は使いません）。"
+            }
+        },
+        "conflict" => {
+            if en {
+                "These bills cannot be applied together"
+            } else {
+                "これらの法案は同時に適用できません"
+            }
+        },
+        "notBuilt" => {
+            if en {
+                "This combination of bills has not been built; showing enacted law."
+            } else {
+                "この法案の組み合わせは構築されていません。成立済みの法令を表示します。"
+            }
+        },
+        "changesHere" => {
+            if en {
+                "What differs here"
+            } else {
+                "この時点での相違"
+            }
+        },
+        "amended" => {
+            if en {
+                "amended"
+            } else {
+                "改正"
+            }
+        },
+        "added" => {
+            if en {
+                "added"
+            } else {
+                "新設"
+            }
+        },
+        "repealed" => {
+            if en {
+                "repealed"
+            } else {
+                "廃止"
+            }
+        },
+        "rebuilt" => {
+            if en {
+                "declarations rebuilt because something they use changed"
+            } else {
+                "依存先の変更に伴い再構築された宣言"
+            }
+        },
+        "brokenTests" => {
+            if en {
+                "Tests written for the earlier law that no longer hold"
+            } else {
+                "以前の法令に対するテストのうち成立しなくなったもの"
+            }
+        },
+        "amendedNote" => {
+            if en {
+                "This declaration differs from the law as first encoded."
+            } else {
+                "この宣言は最初に符号化した時点の法令と異なります。"
+            }
+        },
+        "enactedText" => {
+            if en {
+                "text of the enacted law; the bill's text is not published"
+            } else {
+                "成立済みの条文を表示（法案の条文は未公布）"
+            }
+        },
+        _ => key,
+    };
+    return s.to_string();
+}
+
+fn term_card(decl: &str, term: &horei_api::Term, provision: Option<&horei_api::Provision>, explain: bool) -> El {
+    let key: &'static str = match term.status {
+        TermStatus::Defined => "defined",
+        TermStatus::OpenTextured => "open",
+        TermStatus::Delegated => "delegated",
+        TermStatus::External => "external",
+    };
+    let note = match term.status {
+        _ if !explain => None,
+        TermStatus::Defined => None,
+        TermStatus::OpenTextured => Some(t("termNoteOpen")),
+        TermStatus::Delegated => Some(t("termNoteDelegated")),
+        TermStatus::External => Some(t("termNoteExternal")),
+    };
+    return leaf_term_card(LeafTermCardArgs {
+        term: term.source.clone(),
+        translation: term
+            .translations
+            .iter()
+            .find(|(l, _)| l == "en")
+            .or_else(|| term.translations.first())
+            .map(|(_, s)| s.clone()),
+        href: decl_href(decl),
+        status: key.into(),
+        status_label: t(key),
+        cite: provision.map(provision_link),
+        note: note,
+    }).root;
+}
+
+fn term_text(d: &horei_api::DeclExport) -> Option<String> {
+    let term = d.term.as_ref()?;
+    if js::locale_en() {
+        if let Some((_, s)) = term.translations.iter().find(|(l, _)| l == "en") {
+            return Some(s.clone());
+        }
+    }
+    return Some(term.source.clone());
+}
+
+fn text(s: &str) -> El {
+    return leaf_text(LeafTextArgs { text: s.to_string() }).root;
+}
+
+fn today() -> String {
+    let d = js_sys::Date::new_0();
+    format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
 fn value_text(value: &Value) -> String {
@@ -2257,347 +2643,6 @@ fn value_text(value: &Value) -> String {
             fields.iter().map(|(name, value)| format!("{name}: {}", value_text(value))).collect::<Vec<_>>().join(", ")
         ),
     };
-}
-
-fn select(values: &[(&str, String)], unknown: bool, on_change: impl Fn(String) + 'static) -> El {
-    let sel = input_select(InputSelectArgs {
-        values: values.iter().map(|(v, _)| v.to_string()).collect(),
-        labels: values.iter().map(|(_, l)| l.clone()).collect(),
-        unknown_label: if unknown {
-            Some(t("unknown"))
-        } else {
-            None
-        },
-    }).root;
-    let sel2 = sel.clone();
-    js::on(&sel, "change", move |_| on_change(js::input_value(&sel2)));
-    return sel;
-}
-
-fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set: Setter) -> El {
-    let set: Setter = if matches!(f.kind, FieldKind::Record { .. }) {
-        set
-    } else {
-        let (asked, path) = (asked.clone(), path.to_string());
-        Rc::new(move |v| {
-            asked.touched.borrow_mut().insert(path.clone());
-            set(v)
-        })
-    };
-    let control: El = match &f.kind {
-        FieldKind::Bool => select(&[("true", t("yes")), ("false", t("no"))], true, move |v| {
-            set(match v.as_str() {
-                "true" => Some(Value::Bool(true)),
-                "false" => Some(Value::Bool(false)),
-                _ => None,
-            })
-        }),
-        FieldKind::Nat | FieldKind::Int | FieldKind::Rat => {
-            let numeric_kind = f.kind.clone();
-            let placeholder = match f.kind {
-                FieldKind::Rat => "integer, decimal, or numerator/denominator",
-                _ => "integer",
-            };
-            let i = input_text(InputTextArgs {
-                kind: "text".into(),
-                placeholder: Some(placeholder.into()),
-                value: None,
-                size: 0.0,
-            }).root;
-            let i2 = i.clone();
-            js::on(&i, "input", move |_| {
-                let value = js::input_value(&i2);
-                let value = value.trim();
-                set(match numeric_kind {
-                    FieldKind::Nat => value.parse().ok().map(Value::Nat),
-                    FieldKind::Int => value.parse().ok().map(Value::Int),
-                    FieldKind::Rat => value.parse().ok().map(Value::Rat),
-                    _ => unreachable!(),
-                })
-            });
-            i
-        },
-        FieldKind::Date => {
-            let i = input_text(InputTextArgs {
-                kind: "date".into(),
-                placeholder: None,
-                value: None,
-                size: 0.0,
-            }).root;
-            let i2 = i.clone();
-            js::on(&i, "input", move |_| {
-                let v = js::input_value(&i2);
-                let parts: Vec<u64> = v.split('-').filter_map(|p| p.parse().ok()).collect();
-                set(if parts.len() == 3 {
-                    Some(Value::Date(horei_api::Date {
-                        year: parts[0],
-                        month: parts[1],
-                        day: parts[2],
-                    }))
-                } else {
-                    None
-                });
-            });
-            i
-        },
-        FieldKind::Enum { ty, args, ctors } => {
-            let ty = ty.clone();
-            let args = args.clone();
-            let opts: Vec<(&str, String)> = ctors.iter().map(|c| {
-                return (
-                    c.name.as_str(),
-                    c.doc.as_ref().map(|doc| format!("{} — {doc}", c.name)).unwrap_or_else(|| c.name.clone()),
-                );
-            }).collect();
-            let selected = Rc::new(RefCell::new(String::new()));
-            let values: Rc<RefCell<Vec<Option<Value>>>> = Rc::new(RefCell::new(Vec::new()));
-            let sub = stack(vec![]);
-            let emit: Rc<dyn Fn()> = {
-                let (set, ty, selected, values) = (set.clone(), ty.clone(), selected.clone(), values.clone());
-                Rc::new(move || {
-                    let name = selected.borrow().clone();
-                    set(if name.is_empty() {
-                        None
-                    } else {
-                        Some(Value::Ctor {
-                            ty: ty.clone(),
-                            name: name,
-                            args: values
-                                .borrow()
-                                .iter()
-                                .map(|value| value.clone().unwrap_or(Value::Unknown))
-                                .collect(),
-                        })
-                    })
-                })
-            };
-            let sel = {
-                let (d, asked, ctors, selected, values, sub, emit, path, args) =
-                    (
-                        d.clone(),
-                        asked.clone(),
-                        ctors.clone(),
-                        selected.clone(),
-                        values.clone(),
-                        sub.clone(),
-                        emit.clone(),
-                        path.to_string(),
-                        args.clone(),
-                    );
-                select(&opts, true, move |name| {
-                    *selected.borrow_mut() = name.clone();
-                    let field_count =
-                        ctors.iter().find(|ctor| ctor.name == name).map(|ctor| ctor.fields.len()).unwrap_or(0);
-                    *values.borrow_mut() = vec![
-                        None;
-                        field_count
-                    ];
-                    sub.set_inner_html("");
-                    if !name.is_empty() {
-                        match Interpreter::new(&d.export).constructor_form(&ty, &args, &name) {
-                            Ok(fields) => {
-                                for (i, field) in fields.into_iter().enumerate() {
-                                    let (values, emit) = (values.clone(), emit.clone());
-                                    let set_field: Setter = Rc::new(move |value| {
-                                        if let Some(slot) = values.borrow_mut().get_mut(i) {
-                                            *slot = value;
-                                        }
-                                        emit();
-                                    });
-                                    sub
-                                        .append_child(
-                                            &render_field(&d, &asked, &field, &format!("{path}[{i}]"), set_field),
-                                        )
-                                        .unwrap();
-                                }
-                            },
-                            Err(error) => {
-                                sub.append_child(&leaf_pre(LeafPreArgs { text: error.to_string() }).root).unwrap();
-                            },
-                        }
-                    }
-                    emit();
-                })
-            };
-            cont_control_group(ContControlGroupArgs { children: vec![sel, sub] }).root
-        },
-        FieldKind::Option { inner } => {
-            let inner_val: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
-            let mode: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
-            let sub = stack(vec![]);
-            js::set_hidden(&sub, true);
-            let emit: Rc<dyn Fn()> = {
-                let (set, inner_val, mode) = (set.clone(), inner_val.clone(), mode.clone());
-                Rc::new(move || match mode.borrow().as_str() {
-                    "none" => set(Some(Value::None)),
-                    "some" => set(
-                        Some(Value::Some(Box::new(inner_val.borrow().clone().unwrap_or(Value::Unknown)))),
-                    ),
-                    _ => set(None),
-                })
-            };
-            let sel = {
-                let (sub, mode, emit) = (sub.clone(), mode.clone(), emit.clone());
-                select(&[("none", t("optNone")), ("some", t("optSome"))], true, move |v| {
-                    js::set_hidden(&sub, v != "some");
-                    *mode.borrow_mut() = v;
-                    emit();
-                })
-            };
-            let inner_set: Setter = {
-                let (inner_val, emit) = (inner_val.clone(), emit.clone());
-                Rc::new(move |v| {
-                    *inner_val.borrow_mut() = v;
-                    emit();
-                })
-            };
-            sub.append_child(&render_field(d, asked, inner, &format!("{path}?"), inner_set)).unwrap();
-            cont_control_group(ContControlGroupArgs { children: vec![sel, sub] }).root
-        },
-        FieldKind::List { elem } => {
-            let items: Rc<RefCell<Vec<Option<Value>>>> = Rc::new(RefCell::new(Vec::new()));
-            let known = Rc::new(RefCell::new(false));
-            let editor = cont_list_editor(ContListEditorArgs { add_label: t("add") });
-            js::set_hidden(&editor.root, true);
-            let emit: Rc<dyn Fn()> = {
-                let (set, items, known) = (set.clone(), items.clone(), known.clone());
-                Rc::new(move || {
-                    if *known.borrow() {
-                        set(
-                            Some(
-                                Value::List(
-                                    items.borrow().iter().map(|v| v.clone().unwrap_or(Value::Unknown)).collect(),
-                                ),
-                            ),
-                        )
-                    } else {
-                        set(None)
-                    }
-                })
-            };
-            let redraw: Redraw = Rc::new(RefCell::new(None));
-            {
-                let (d, asked, elem, f_name, path, items, emit, redraw_ref, items_el) =
-                    (
-                        d.clone(),
-                        asked.clone(),
-                        (**elem).clone(),
-                        f.name.clone(),
-                        path.to_string(),
-                        items.clone(),
-                        emit.clone(),
-                        redraw.clone(),
-                        editor.items.clone(),
-                    );
-                let f = Rc::new(move || {
-                    items_el.set_inner_html("");
-                    let n = items.borrow().len();
-                    for i in 0 .. n {
-                        let (items_i, emit_i) = (items.clone(), emit.clone());
-                        let set_i: Setter = Rc::new(move |v| {
-                            if let Some(slot) = items_i.borrow_mut().get_mut(i) {
-                                *slot = v;
-                            }
-                            emit_i();
-                        });
-                        let mut sub = elem.clone();
-                        sub.name = format!("{f_name}[{i}]");
-                        let body = render_field(&d, &asked, &sub, &format!("{path}[{i}]"), set_i);
-                        let row = cont_list_row(ContListRowArgs {
-                            remove_label: t("remove"),
-                            body: body,
-                        });
-                        let (items_r, emit_r, redraw_r) = (items.clone(), emit.clone(), redraw_ref.clone());
-                        js::on(&row.remove, "click", move |_| {
-                            items_r.borrow_mut().remove(i);
-                            if let Some(r) = redraw_r.borrow().clone() {
-                                r();
-                            }
-                            emit_r();
-                        });
-                        items_el.append_child(&row.root).unwrap();
-                    }
-                });
-                *redraw.borrow_mut() = Some(f);
-            }
-            {
-                let (items, emit, redraw) = (items.clone(), emit.clone(), redraw.clone());
-                js::on(&editor.add, "click", move |_| {
-                    items.borrow_mut().push(None);
-                    if let Some(r) = redraw.borrow().clone() {
-                        r();
-                    }
-                    emit();
-                });
-            }
-            let sel = {
-                let (root, known, emit) = (editor.root.clone(), known.clone(), emit.clone());
-                select(&[("known", t("known"))], true, move |v| {
-                    *known.borrow_mut() = v == "known";
-                    js::set_hidden(&root, v != "known");
-                    emit();
-                })
-            };
-            cont_control_group(ContControlGroupArgs { children: vec![sel, editor.root] }).root
-        },
-        FieldKind::Record { ty, fields } => {
-            let values: Rc<RefCell<BTreeMap<String, Value>>> = Rc::new(RefCell::new(BTreeMap::new()));
-            let ty = ty.clone();
-            let emit: Rc<dyn Fn()> = {
-                let (set, values, ty) = (set.clone(), values.clone(), ty.clone());
-                Rc::new(move || {
-                    set(Some(Value::Record {
-                        ty: ty.clone(),
-                        fields: values.borrow().clone(),
-                    }))
-                })
-            };
-            let mut kids = Vec::new();
-            for sub in fields {
-                let (values, emit, key) = (values.clone(), emit.clone(), sub.name.clone());
-                let set_sub: Setter = Rc::new(move |v| {
-                    match v {
-                        Some(v) => values.borrow_mut().insert(key.clone(), v),
-                        None => values.borrow_mut().remove(&key),
-                    };
-                    emit();
-                });
-                kids.push(render_field(d, asked, sub, &format!("{path}.{}", sub.name), set_sub));
-            }
-            emit();
-            return cont_fieldset(ContFieldsetArgs {
-                legend: f.name.clone(),
-                tag: Some(ty),
-                doc: f.doc.clone(),
-                children: kids,
-                path: path.to_string(),
-            }).root;
-        },
-    };
-    let source = f.fact.as_ref().map(|fact| {
-        let mut parts =
-            vec![
-                text(&format!("{}: ", t("declaredIn"))),
-                link_code(&fact.owner),
-                code(&format!(".{}", fact.field)),
-            ];
-        if let Some(p) = d.decl(&fact.owner).and_then(|o| o.provision.as_ref()) {
-            parts.push(text(" — "));
-            parts.push(provision_link(p));
-        }
-        return inline(parts);
-    });
-    return cont_form_field(ContFormFieldArgs {
-        name: f.name.clone(),
-        doc: f.doc.clone(),
-        terms: f.terms.iter().enumerate().map(|(i, ft)| {
-            let last = !f.terms[i + 1..].iter().any(|later| later.term.status == ft.term.status);
-            return term_card(&ft.decl, &ft.term, ft.provision.as_ref(), last);
-        }).collect(),
-        source: source,
-        control: control,
-        path: path.to_string(),
-    }).root;
 }
 
 fn view_ai(d: &Rc<Data>) -> El {
@@ -2909,48 +2954,4 @@ Answer from the tools, not from memory: search or get_provision for statute text
         title: t("ai"),
         subtitle: None,
     }).root, note(&t("aiIntro")), chat]);
-}
-
-#[cfg(test)]
-mod result_tests {
-    use {
-        horei_api::{
-            Date,
-            Value,
-        },
-        std::collections::BTreeMap,
-        super::value_text,
-    };
-
-    #[test]
-    fn formats_every_concrete_result_type() {
-        assert_eq!(value_text(&Value::Nat(0u64.into())), "0");
-        assert_eq!(value_text(&Value::Int((-2).into())), "-2");
-        assert_eq!(value_text(&Value::Rat("1/20".parse().unwrap())), "1/20");
-        assert_eq!(value_text(&Value::Some(Box::new(Value::Nat(42u64.into())))), "42");
-        assert_eq!(value_text(&Value::Date(Date {
-            year: 2026,
-            month: 12,
-            day: 5,
-        })), "2026-12-05");
-        assert_eq!(value_text(&Value::List(vec![Value::Bool(true), Value::None, Value::Ctor {
-            ty: "«種別»".into(),
-            name: "«内国法人»".into(),
-            args: vec![],
-        },])), "[true, none, «内国法人»]");
-        assert_eq!(value_text(&Value::Ctor {
-            ty: "«支払い»".into(),
-            name: "分割".into(),
-            args: vec![Value::Nat(1200u64.into()), Value::Nat(3u64.into())],
-        }), "分割(1200, 3)");
-        assert_eq!(value_text(&Value::Record {
-            ty: "«結果»".into(),
-            fields: BTreeMap::from([("amount".into(), Value::Nat(0u64.into())), ("due".into(), Value::Bool(false)),]),
-        }), "{amount: 0, due: false}");
-    }
-
-    #[test]
-    fn unknown_is_not_a_concrete_value() {
-        assert_eq!(value_text(&Value::Unknown), "unknown");
-    }
 }

@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use {
     anyhow::{
         Context,
@@ -23,108 +26,14 @@ use {
     },
 };
 
-pub struct Version {
-    pub manifest: Manifest,
-    pub files: BTreeMap<String, File>,
-    pub service: Arc<Service>,
-}
-
-pub struct File {
-    pub bytes: Vec<u8>,
-    pub gzip: Option<Vec<u8>>,
-    pub etag: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Status {
-    pub id: Option<String>,
-    pub ir_version: Option<u32>,
-    pub site_version: Option<u32>,
-    pub source: Option<String>,
-    pub published: Option<String>,
-    pub error: Option<String>,
-    pub checked: Option<String>,
-}
-
 pub struct Content {
-    pub store: Store,
     current: RwLock<Option<Arc<Version>>>,
     recent: Mutex<Vec<Arc<Version>>>,
     status: RwLock<Status>,
-}
-
-enum Outcome {
-    Loaded(Option<String>),
-    Unchanged(Option<String>),
-    Refused(String),
+    pub store: Store,
 }
 
 impl Content {
-    pub fn new(store: Store) -> Content {
-        return Content {
-            store: store,
-            current: RwLock::new(None),
-            recent: Mutex::new(Vec::new()),
-            status: RwLock::new(Status::default()),
-        };
-    }
-
-    pub fn current(&self) -> Option<Arc<Version>> {
-        return self.current.read().expect("content lock").clone();
-    }
-
-    pub fn status(&self) -> Status {
-        return self.status.read().expect("status lock").clone();
-    }
-
-    pub fn version(&self, id: &str) -> Option<Arc<Version>> {
-        return self.recent.lock().expect("recent lock").iter().find(|v| v.manifest.id == id).cloned();
-    }
-
-    pub async fn start(&self) -> Result<()> {
-        self.store.check_readable().await?;
-        let outcome = self.check().await;
-        self.record(&outcome);
-        return outcome.map(|_| ());
-    }
-
-    pub async fn refresh(&self) {
-        let outcome = self.check().await;
-        self.record(&outcome);
-    }
-
-    fn record(&self, outcome: &Result<Outcome>) {
-        let mut status = self.status.write().expect("status lock");
-        status.checked = Some(publish::now_rfc3339());
-        match outcome {
-            Ok(Outcome::Loaded(note) | Outcome::Unchanged(note)) => {
-                if let Some(why) = note.as_ref().filter(|w| status.error.as_ref() != Some(w)) {
-                    eprintln!("content: {why}");
-                }
-                status.error = note.clone();
-            },
-            Ok(Outcome::Refused(why)) => {
-                if status.error.as_deref() != Some(why) {
-                    eprintln!("content: {why}");
-                }
-                status.error = Some(why.clone());
-            },
-            Err(e) => {
-                let why = format!("reading {}: {e:#}", self.store.describe());
-                eprintln!("content: {why}");
-                status.error = Some(why);
-            },
-        }
-        if let Some(v) = self.current() {
-            status.id = Some(v.manifest.id.clone());
-            status.ir_version = Some(v.manifest.ir_version);
-            status.site_version = Some(v.manifest.site_version);
-            status.source = Some(v.manifest.source.clone());
-            status.published = Some(v.manifest.published.clone());
-        }
-    }
-
     async fn check(&self) -> Result<Outcome> {
         let Some((latest, _)) = publish::latest(&self.store).await? else {
             return Ok(Outcome::Refused(format!("nothing is published in {} yet", self.store.describe())));
@@ -221,6 +130,98 @@ impl Content {
             ),
         );
     }
+
+    pub fn current(&self) -> Option<Arc<Version>> {
+        return self.current.read().expect("content lock").clone();
+    }
+
+    pub fn new(store: Store) -> Content {
+        return Content {
+            store: store,
+            current: RwLock::new(None),
+            recent: Mutex::new(Vec::new()),
+            status: RwLock::new(Status::default()),
+        };
+    }
+
+    fn record(&self, outcome: &Result<Outcome>) {
+        let mut status = self.status.write().expect("status lock");
+        status.checked = Some(publish::now_rfc3339());
+        match outcome {
+            Ok(Outcome::Loaded(note) | Outcome::Unchanged(note)) => {
+                if let Some(why) = note.as_ref().filter(|w| status.error.as_ref() != Some(w)) {
+                    eprintln!("content: {why}");
+                }
+                status.error = note.clone();
+            },
+            Ok(Outcome::Refused(why)) => {
+                if status.error.as_deref() != Some(why) {
+                    eprintln!("content: {why}");
+                }
+                status.error = Some(why.clone());
+            },
+            Err(e) => {
+                let why = format!("reading {}: {e:#}", self.store.describe());
+                eprintln!("content: {why}");
+                status.error = Some(why);
+            },
+        }
+        if let Some(v) = self.current() {
+            status.id = Some(v.manifest.id.clone());
+            status.ir_version = Some(v.manifest.ir_version);
+            status.site_version = Some(v.manifest.site_version);
+            status.source = Some(v.manifest.source.clone());
+            status.published = Some(v.manifest.published.clone());
+        }
+    }
+
+    pub async fn refresh(&self) {
+        let outcome = self.check().await;
+        self.record(&outcome);
+    }
+
+    pub async fn start(&self) -> Result<()> {
+        self.store.check_readable().await?;
+        let outcome = self.check().await;
+        self.record(&outcome);
+        return outcome.map(|_| ());
+    }
+
+    pub fn status(&self) -> Status {
+        return self.status.read().expect("status lock").clone();
+    }
+
+    pub fn version(&self, id: &str) -> Option<Arc<Version>> {
+        return self.recent.lock().expect("recent lock").iter().find(|v| v.manifest.id == id).cloned();
+    }
 }
-#[cfg(test)]
-mod tests;
+
+pub struct File {
+    pub bytes: Vec<u8>,
+    pub etag: String,
+    pub gzip: Option<Vec<u8>>,
+}
+
+enum Outcome {
+    Loaded(Option<String>),
+    Refused(String),
+    Unchanged(Option<String>),
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub checked: Option<String>,
+    pub error: Option<String>,
+    pub id: Option<String>,
+    pub ir_version: Option<u32>,
+    pub published: Option<String>,
+    pub site_version: Option<u32>,
+    pub source: Option<String>,
+}
+
+pub struct Version {
+    pub files: BTreeMap<String, File>,
+    pub manifest: Manifest,
+    pub service: Arc<Service>,
+}

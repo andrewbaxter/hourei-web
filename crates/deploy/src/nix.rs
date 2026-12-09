@@ -10,6 +10,40 @@ use {
     tokio::process::Command,
 };
 
+resource!{
+    #[type_id = "horei:nix_build"] pub NixBuild;
+    #[derive(Clone, Default)]
+    registration {}
+    #[derive(Debug, PartialEq)]
+    inputs {
+        #[replace]
+        drv: String,
+        #[replace]
+        out: String,
+    }
+    #[derive(Debug, PartialEq)]
+    outputs { path: String, }
+    async fn create(ctx, inputs) {
+        ctx.unless_dry(realise(&inputs.drv)).await?;
+        Ok(TypedCreated::new(NixBuildOutputFields { path: Field::lit(&inputs.out), }))
+    }
+    async fn delete(_ctx, _instance, _params) {
+        Ok(())
+    }
+    async fn fetch(_ctx, instance) {
+        Ok(instance.outputs.clone())
+    }
+    async fn import(_ctx, _id) {
+        Err(OpError::Unsupported("builds are rebuilt, not imported".into()))
+    }
+    async fn refresh(_ctx, instance) {
+        Ok(Some(adastra::TypedObserved::new(instance.inputs.clone(), instance.outputs.clone())))
+    }
+    async fn update(_ctx, _instance, _inputs) {
+        Err(OpError::RequiresReplace("a build is immutable".into()))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Derivation {
     pub drv: String,
@@ -56,38 +90,4 @@ pub async fn realise(drv: &str) -> Result<(), OpError> {
         return Err(OpError::failed(format!("building {drv} failed ({status})")));
     }
     return Ok(());
-}
-
-resource!{
-    #[type_id = "horei:nix_build"] pub NixBuild;
-    #[derive(Clone, Default)]
-    registration {}
-    #[derive(Debug, PartialEq)]
-    inputs {
-        #[replace]
-        drv: String,
-        #[replace]
-        out: String,
-    }
-    #[derive(Debug, PartialEq)]
-    outputs { path: String, }
-    async fn create(ctx, inputs) {
-        ctx.unless_dry(realise(&inputs.drv)).await?;
-        Ok(TypedCreated::new(NixBuildOutputFields { path: Field::lit(&inputs.out), }))
-    }
-    async fn delete(_ctx, _instance, _params) {
-        Ok(())
-    }
-    async fn fetch(_ctx, instance) {
-        Ok(instance.outputs.clone())
-    }
-    async fn import(_ctx, _id) {
-        Err(OpError::Unsupported("builds are rebuilt, not imported".into()))
-    }
-    async fn refresh(_ctx, instance) {
-        Ok(Some(adastra::TypedObserved::new(instance.inputs.clone(), instance.outputs.clone())))
-    }
-    async fn update(_ctx, _instance, _inputs) {
-        Err(OpError::RequiresReplace("a build is immutable".into()))
-    }
 }

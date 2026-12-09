@@ -1,4 +1,4 @@
 {
 	"import_normalization": "combine",
-	"declaration_normalization": "none"
+	"declaration_normalization": "auto"
 }

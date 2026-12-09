@@ -11,18 +11,15 @@ use {
 
 #[derive(Clone)]
 pub struct Bucket {
-    pub name: String,
-    endpoint: String,
     auth: GcsAuth,
+    endpoint: String,
+    pub name: String,
 }
 
 impl Bucket {
-    pub fn with_endpoint(name: &str, auth: GcsAuth, endpoint: &str) -> Bucket {
-        return Bucket {
-            name: name.into(),
-            endpoint: endpoint.trim_end_matches('/').into(),
-            auth: auth,
-        };
+    pub fn describe(&self, key: &str) -> String {
+        let key = key.strip_suffix(".json").unwrap_or(key);
+        format!("gs://{}/{key}.json", self.name)
     }
 
     pub fn store(&self, key: &str) -> Result<GcsStore> {
@@ -34,9 +31,12 @@ impl Bucket {
         );
     }
 
-    pub fn describe(&self, key: &str) -> String {
-        let key = key.strip_suffix(".json").unwrap_or(key);
-        format!("gs://{}/{key}.json", self.name)
+    pub fn with_endpoint(name: &str, auth: GcsAuth, endpoint: &str) -> Bucket {
+        return Bucket {
+            name: name.into(),
+            endpoint: endpoint.trim_end_matches('/').into(),
+            auth: auth,
+        };
     }
 }
 

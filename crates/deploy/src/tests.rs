@@ -35,92 +35,6 @@ use {
     },
 };
 
-fn cfg(archive: &str) -> Config {
-    return Config {
-        project: "proj".into(),
-        region: "asia-northeast1".into(),
-        name: "horei".into(),
-        image: ImageSource::Archive(archive.into()),
-        max_instances: 3,
-        domain: None,
-        checks: None,
-        content_bucket: "proj-content".into(),
-    };
-}
-
-struct Mock {
-    log: Arc<Mutex<Vec<String>>>,
-    extra: BTreeMap<&'static str, Json>,
-}
-
-impl ResourceType for Mock {
-    async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
-        self.log.lock().unwrap().push(format!("create {}", ctx.node));
-        let mut outputs = inputs.clone();
-        for (k, v) in &self.extra {
-            outputs[*k] = v.clone();
-        }
-        return Ok(Created {
-            outputs: Value::from(outputs),
-            provider_state: Value::Null,
-        });
-    }
-
-    async fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
-        self.log.lock().unwrap().push(format!("delete {}", ctx.node));
-        return Ok(());
-    }
-
-    fn schema(&self) -> Schema {
-        return Schema::new().input(adastra::Pattern::root(), ChangePolicy::Replace);
-    }
-
-    async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, _inputs: &Json) -> Result<Created, OpError> {
-        return Err(OpError::RequiresReplace("mock".into()));
-    }
-}
-
-fn mock_registry(graph: &Graph) -> (Registry, Arc<Mutex<Vec<String>>>) {
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let mut registry = Registry::new();
-    for def in &graph.nodes {
-        if registry.contains(&def.type_id) {
-            continue;
-        }
-        let ty = def.type_id.to_string();
-        let mut extra = BTreeMap::new();
-        if ty.ends_with("google_cloud_run_v2_service") {
-            extra.insert("uri", json!("https://horei-abc.a.run.app"));
-        }
-        if ty.ends_with("google_artifact_registry_repository") {
-            extra.insert("name", json!("projects/proj/locations/asia-northeast1/repositories/horei"));
-        }
-        if ty.ends_with("google_site_verification_token") {
-            extra.insert("token", json!("google-site-verification=abc"));
-        }
-        if ty == "horei:pushed_image" {
-            extra.insert("tagged", json!("host/proj/horei/server:tag"));
-            extra.insert("reference", json!("host/proj/horei/server@sha256:abc"));
-        }
-        registry.register_untyped(def.type_id.clone(), Mock {
-            log: log.clone(),
-            extra: extra,
-        }).unwrap();
-    }
-    return (registry, log);
-}
-
-fn quiet() -> Options {
-    return Options {
-        log: Log::silent(),
-        ..Options::default()
-    };
-}
-
-fn position(log: &[String], entry: &str) -> usize {
-    return log.iter().position(|l| l == entry).unwrap_or_else(|| panic!("{entry} not in {log:?}"));
-}
-
 #[tokio::test]
 async fn apis_repository_image_service_in_order_and_torn_down_in_reverse() {
     let graph = graph::graph(&cfg("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-horei-image.tar.gz"));
@@ -172,6 +86,66 @@ async fn apis_repository_image_service_in_order_and_torn_down_in_reverse() {
     assert!(state.nodes.is_empty());
 }
 
+fn built(image: char, checks: char) -> Config {
+    return Config {
+        image: ImageSource::Build(drv("horei-image.tar.gz", image)),
+        checks: Some(drv("horei-checks", checks)),
+        ..cfg("")
+    };
+}
+
+fn cfg(archive: &str) -> Config {
+    return Config {
+        project: "proj".into(),
+        region: "asia-northeast1".into(),
+        name: "horei".into(),
+        image: ImageSource::Archive(archive.into()),
+        max_instances: 3,
+        domain: None,
+        checks: None,
+        content_bucket: "proj-content".into(),
+    };
+}
+
+#[tokio::test]
+async fn checks_build_before_the_push_and_only_when_changed() {
+    let graph = graph::graph(&built('a', 'c'));
+    let (registry, log) = mock_registry(&graph);
+    let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &quiet()).await.into_parts();
+    result.unwrap();
+    let log = log.lock().unwrap().clone();
+    let at = |id: adastra::NodeId| {
+        let line = format!("create {id}");
+        return log.iter().position(|l| *l == line).expect(&line);
+    };
+    assert!(at(graph::id::checks()) < at(graph::id::image()), "{log:?}");
+    let tests_only =
+        adastra::diff_with(&graph::graph(&built('a', 'd')), &state, &registry, &quiet())
+            .await
+            .unwrap()
+            .to_string();
+    assert!(tests_only.contains(&graph::id::checks().to_string()), "{tests_only}");
+    assert!(!tests_only.contains(&graph::id::image().to_string()), "{tests_only}");
+    assert!(!tests_only.contains(&graph::id::service().to_string()), "{tests_only}");
+    let new_image =
+        adastra::diff_with(&graph::graph(&built('b', 'c')), &state, &registry, &quiet())
+            .await
+            .unwrap()
+            .to_string();
+    assert!(!new_image.contains(&graph::id::checks().to_string()), "{new_image}");
+    assert!(new_image.contains(&graph::id::image().to_string()), "{new_image}");
+    assert!(new_image.contains(&graph::id::service().to_string()), "{new_image}");
+}
+
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[tokio::test]
 async fn custom_domain_is_verified_before_mapping() {
     let mut c = cfg("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-horei-image.tar.gz");
@@ -210,32 +184,6 @@ async fn custom_domain_is_verified_before_mapping() {
     assert!(state.nodes.is_empty());
 }
 
-#[tokio::test]
-async fn sanitized_state_diffs_clean_and_shows_image_replacement() {
-    let archive = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-horei-image.tar.gz";
-    let graph = graph::graph(&cfg(archive));
-    let (registry, _) = mock_registry(&graph);
-    let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &quiet()).await.into_parts();
-    result.unwrap();
-    let clean = adastra::sanitize::sanitize(&state, &registry).unwrap();
-    assert!(clean.is_sanitized());
-    let text = serde_json::to_string_pretty(&clean.to_json()).unwrap();
-    let reloaded = State::from_json(serde_json::from_str(&text).unwrap()).unwrap();
-    let same = adastra::diff_with(&graph, &reloaded, &registry, &quiet()).await.unwrap();
-    assert!(same.is_empty(), "{same}");
-    let rebuilt = graph::graph(&cfg("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-horei-image.tar.gz"));
-    let changed = adastra::diff_with(&rebuilt, &reloaded, &registry, &quiet()).await.unwrap();
-    let shown = changed.to_string();
-    assert!(shown.contains(&graph::id::image().to_string()), "{shown}");
-    assert!(shown.contains(&graph::id::service().to_string()), "{shown}");
-    assert!(!shown.contains(&graph::id::repository().to_string()), "{shown}");
-    let markdown = crate::github::body(&changed);
-    assert!(markdown.contains("```diff\n"), "{markdown}");
-    assert!(markdown.contains("\n-   "), "{markdown}");
-    assert!(markdown.contains("\n+   "), "{markdown}");
-    assert!(!markdown.contains("; changed:"), "{markdown}");
-}
-
 fn drv(name: &str, hash: char) -> crate::nix::Derivation {
     let h: String = std::iter::repeat_n(hash, 32).collect();
     return crate::nix::Derivation {
@@ -244,98 +192,8 @@ fn drv(name: &str, hash: char) -> crate::nix::Derivation {
     };
 }
 
-fn built(image: char, checks: char) -> Config {
-    return Config {
-        image: ImageSource::Build(drv("horei-image.tar.gz", image)),
-        checks: Some(drv("horei-checks", checks)),
-        ..cfg("")
-    };
-}
-
-#[tokio::test]
-async fn checks_build_before_the_push_and_only_when_changed() {
-    let graph = graph::graph(&built('a', 'c'));
-    let (registry, log) = mock_registry(&graph);
-    let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &quiet()).await.into_parts();
-    result.unwrap();
-    let log = log.lock().unwrap().clone();
-    let at = |id: adastra::NodeId| {
-        let line = format!("create {id}");
-        return log.iter().position(|l| *l == line).expect(&line);
-    };
-    assert!(at(graph::id::checks()) < at(graph::id::image()), "{log:?}");
-    let tests_only =
-        adastra::diff_with(&graph::graph(&built('a', 'd')), &state, &registry, &quiet())
-            .await
-            .unwrap()
-            .to_string();
-    assert!(tests_only.contains(&graph::id::checks().to_string()), "{tests_only}");
-    assert!(!tests_only.contains(&graph::id::image().to_string()), "{tests_only}");
-    assert!(!tests_only.contains(&graph::id::service().to_string()), "{tests_only}");
-    let new_image =
-        adastra::diff_with(&graph::graph(&built('b', 'c')), &state, &registry, &quiet())
-            .await
-            .unwrap()
-            .to_string();
-    assert!(!new_image.contains(&graph::id::checks().to_string()), "{new_image}");
-    assert!(new_image.contains(&graph::id::image().to_string()), "{new_image}");
-    assert!(new_image.contains(&graph::id::service().to_string()), "{new_image}");
-}
-
-#[tokio::test]
-async fn nix_build_is_not_run_by_a_dry_run() {
-    let mut graph = Graph::new();
-    crate::nix::BuildNixBuild {
-        id: graph::id::checks(),
-        descriptor: "checks".into(),
-        drv: "/nix/store/does-not-exist.drv".into(),
-        out: "/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-out".into(),
-    }.build().add(&mut graph);
-    let mut registry = Registry::new();
-    registry.register(crate::nix::NixBuildRegistration {}).unwrap();
-    let report = adastra::diff_with(&graph, &State::new(), &registry, &quiet()).await.unwrap().to_string();
-    assert!(report.contains(&graph::id::checks().to_string()), "{report}");
-}
-
-#[test]
-fn image_tags_follow_the_nix_hash() {
-    assert_eq!(
-        crate::image::tag_for("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-horei-image.tar.gz"),
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    );
-    let other = crate::image::tag_for("/tmp/some/image.tar");
-    assert_eq!(other.len(), 32);
-    assert_ne!(other, crate::image::tag_for("/tmp/other/image.tar"));
-}
-
 fn free_port() -> u16 {
     return TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-}
-
-fn on_path(bin: &str) -> bool {
-    return std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
-        .unwrap_or(false);
-}
-
-struct Child(std::process::Child);
-
-impl Drop for Child {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-async fn wait_for(url: &str) {
-    let client = reqwest::Client::new();
-    for _ in 0 .. 100 {
-        if client.get(url).send().await.is_ok() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    panic!("{url} never came up");
 }
 
 #[tokio::test]
@@ -402,6 +260,104 @@ async fn gcs_store_locks_revisions_and_conflicts() {
     let (_, none) = copy.load().await.unwrap();
     copy.save(&state, &none).await.unwrap();
     assert_eq!(bucket.describe("horei/state.sanitized"), "gs://state-bucket/horei/state.sanitized.json");
+}
+
+#[test]
+fn image_tags_follow_the_nix_hash() {
+    assert_eq!(
+        crate::image::tag_for("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-horei-image.tar.gz"),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    let other = crate::image::tag_for("/tmp/some/image.tar");
+    assert_eq!(other.len(), 32);
+    assert_ne!(other, crate::image::tag_for("/tmp/other/image.tar"));
+}
+
+struct Mock {
+    extra: BTreeMap<&'static str, Json>,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl ResourceType for Mock {
+    async fn create(&self, ctx: &OpContext, inputs: &Json) -> Result<Created, OpError> {
+        self.log.lock().unwrap().push(format!("create {}", ctx.node));
+        let mut outputs = inputs.clone();
+        for (k, v) in &self.extra {
+            outputs[*k] = v.clone();
+        }
+        return Ok(Created {
+            outputs: Value::from(outputs),
+            provider_state: Value::Null,
+        });
+    }
+
+    async fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
+        self.log.lock().unwrap().push(format!("delete {}", ctx.node));
+        return Ok(());
+    }
+
+    fn schema(&self) -> Schema {
+        return Schema::new().input(adastra::Pattern::root(), ChangePolicy::Replace);
+    }
+
+    async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, _inputs: &Json) -> Result<Created, OpError> {
+        return Err(OpError::RequiresReplace("mock".into()));
+    }
+}
+
+fn mock_registry(graph: &Graph) -> (Registry, Arc<Mutex<Vec<String>>>) {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::new();
+    for def in &graph.nodes {
+        if registry.contains(&def.type_id) {
+            continue;
+        }
+        let ty = def.type_id.to_string();
+        let mut extra = BTreeMap::new();
+        if ty.ends_with("google_cloud_run_v2_service") {
+            extra.insert("uri", json!("https://horei-abc.a.run.app"));
+        }
+        if ty.ends_with("google_artifact_registry_repository") {
+            extra.insert("name", json!("projects/proj/locations/asia-northeast1/repositories/horei"));
+        }
+        if ty.ends_with("google_site_verification_token") {
+            extra.insert("token", json!("google-site-verification=abc"));
+        }
+        if ty == "horei:pushed_image" {
+            extra.insert("tagged", json!("host/proj/horei/server:tag"));
+            extra.insert("reference", json!("host/proj/horei/server@sha256:abc"));
+        }
+        registry.register_untyped(def.type_id.clone(), Mock {
+            log: log.clone(),
+            extra: extra,
+        }).unwrap();
+    }
+    return (registry, log);
+}
+
+#[tokio::test]
+async fn nix_build_is_not_run_by_a_dry_run() {
+    let mut graph = Graph::new();
+    crate::nix::BuildNixBuild {
+        id: graph::id::checks(),
+        descriptor: "checks".into(),
+        drv: "/nix/store/does-not-exist.drv".into(),
+        out: "/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-out".into(),
+    }.build().add(&mut graph);
+    let mut registry = Registry::new();
+    registry.register(crate::nix::NixBuildRegistration {}).unwrap();
+    let report = adastra::diff_with(&graph, &State::new(), &registry, &quiet()).await.unwrap().to_string();
+    assert!(report.contains(&graph::id::checks().to_string()), "{report}");
+}
+
+fn on_path(bin: &str) -> bool {
+    return std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+        .unwrap_or(false);
+}
+
+fn position(log: &[String], entry: &str) -> usize {
+    return log.iter().position(|l| l == entry).unwrap_or_else(|| panic!("{entry} not in {log:?}"));
 }
 
 #[tokio::test]
@@ -474,4 +430,48 @@ async fn pushed_image_round_trips_through_a_local_registry() {
             .unwrap();
     assert_eq!(tags["tags"], json!([crate::image::tag_for(&archive)]));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn quiet() -> Options {
+    return Options {
+        log: Log::silent(),
+        ..Options::default()
+    };
+}
+
+#[tokio::test]
+async fn sanitized_state_diffs_clean_and_shows_image_replacement() {
+    let archive = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-horei-image.tar.gz";
+    let graph = graph::graph(&cfg(archive));
+    let (registry, _) = mock_registry(&graph);
+    let (state, result) = adastra::apply_with(&graph, State::new(), &registry, &quiet()).await.into_parts();
+    result.unwrap();
+    let clean = adastra::sanitize::sanitize(&state, &registry).unwrap();
+    assert!(clean.is_sanitized());
+    let text = serde_json::to_string_pretty(&clean.to_json()).unwrap();
+    let reloaded = State::from_json(serde_json::from_str(&text).unwrap()).unwrap();
+    let same = adastra::diff_with(&graph, &reloaded, &registry, &quiet()).await.unwrap();
+    assert!(same.is_empty(), "{same}");
+    let rebuilt = graph::graph(&cfg("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-horei-image.tar.gz"));
+    let changed = adastra::diff_with(&rebuilt, &reloaded, &registry, &quiet()).await.unwrap();
+    let shown = changed.to_string();
+    assert!(shown.contains(&graph::id::image().to_string()), "{shown}");
+    assert!(shown.contains(&graph::id::service().to_string()), "{shown}");
+    assert!(!shown.contains(&graph::id::repository().to_string()), "{shown}");
+    let markdown = crate::github::body(&changed);
+    assert!(markdown.contains("```diff\n"), "{markdown}");
+    assert!(markdown.contains("\n-   "), "{markdown}");
+    assert!(markdown.contains("\n+   "), "{markdown}");
+    assert!(!markdown.contains("; changed:"), "{markdown}");
+}
+
+async fn wait_for(url: &str) {
+    let client = reqwest::Client::new();
+    for _ in 0 .. 100 {
+        if client.get(url).send().await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("{url} never came up");
 }
