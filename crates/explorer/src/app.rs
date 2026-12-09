@@ -882,6 +882,7 @@ fn term_text(d: &horei_api::DeclExport) -> Option<String> {
 
 // ---- helpers over components -----------------------------------------------------
 fn text(s: &str) -> El {
+    // A span so everything the app passes around is an Element.
     return leaf_text(LeafTextArgs { text: s.to_string() }).root;
 }
 
@@ -1207,6 +1208,9 @@ fn go(path: &str, choice: &Choice) {
 
 async fn route() {
     {
+        // The previous page's closures outlive it by one page: a control that navigates
+        // is still running its handler, and may get one more event (a date input reports
+        // a change as it is removed).
         let old = js::PAGE_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
         js::LAST_PAGE_CLOSURES.with(|c| *c.borrow_mut() = old);
     }
@@ -2660,7 +2664,7 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
     }).root;
 }
 
-// ---- MCP install ----------------------------------------------------------------------------------
+// ---- assistant --------------------------------------------------------------------------------------
 fn view_ai(d: &Rc<Data>) -> El {
     let key = input_text(InputTextArgs {
         kind: "password".into(),

@@ -351,6 +351,8 @@ impl ContentFiles {
                 body_full(bytes.clone())
             }).unwrap();
         }
+
+        // A version no longer in memory (a page opened long before a switch).
         return match self.0.store.get(&content_key(id, file)).await.map(|got| got.map(|(b, _)| b)) {
             Ok(Some(bytes)) => Response::builder()
                 .status(StatusCode::OK)
