@@ -30,8 +30,8 @@ function start(opts) {
   const linkify = (el, text) => {
     el.textContent = "";
     const re = /#\/(?:law|decl|form)\/[^\s)）」、。,]+/g;
-    let last = 0, m;
-    while ((m = re.exec(text))) {
+    let last = 0;
+    for (const m of text.matchAll(re)) {
       el.append(document.createTextNode(text.slice(last, m.index)), opts.makeLink(m[0]));
       last = m.index + m[0].length;
     }
@@ -51,7 +51,10 @@ function start(opts) {
     sessionStorage.setItem("anthropic-key", k);
     sessionStorage.setItem("anthropic-model", opts.model.value);
     if (!Anthropic) Anthropic = (await import(SDK_URL)).default;
-    if (!client || clientKey !== k) { client = new Anthropic({ apiKey: k, dangerouslyAllowBrowser: true }); clientKey = k; }
+    if (!client || clientKey !== k) {
+      client = new Anthropic({ apiKey: k, dangerouslyAllowBrowser: true });
+      clientKey = k;
+    }
     return client;
   }
 
@@ -64,13 +67,27 @@ function start(opts) {
       for (let i = 0; i < MAX_ITERATIONS; i++) {
         const b = bubble("assistant", "");
         let text = "";
-        const stream = c.messages.stream({ model: opts.model.value, max_tokens: 16000, system: opts.system, tools, messages });
-        stream.on("text", (delta) => { text += delta; body(b).textContent = text; opts.log.scrollTop = opts.log.scrollHeight; });
+        const stream = c.messages.stream({
+          model: opts.model.value,
+          max_tokens: 16000,
+          system: opts.system,
+          tools,
+          messages,
+        });
+        stream.on("text", (delta) => {
+          text += delta;
+          body(b).textContent = text;
+          opts.log.scrollTop = opts.log.scrollHeight;
+        });
         const message = await stream.finalMessage();
-        if (text) linkify(body(b), text); else b.remove();
+        if (text) linkify(body(b), text);
+        else b.remove();
         messages.push({ role: "assistant", content: message.content });
         if (message.stop_reason === "end_turn" || message.stop_reason === "refusal") break;
-        if (message.stop_reason === "max_tokens") { opts.status.textContent = "max_tokens"; break; }
+        if (message.stop_reason === "max_tokens") {
+          opts.status.textContent = "max_tokens";
+          break;
+        }
         if (message.stop_reason === "pause_turn") continue;
         const uses = message.content.filter((x) => x.type === "tool_use");
         if (!uses.length) break;
@@ -78,9 +95,18 @@ function start(opts) {
         for (const u of uses) {
           opts.log.append(opts.makeToolNote(`⚙ ${u.name}(${JSON.stringify(u.input).slice(0, 120)})`));
           try {
-            results.push({ type: "tool_result", tool_use_id: u.id, content: opts.callTool(u.name, JSON.stringify(u.input || {})) });
+            results.push({
+              type: "tool_result",
+              tool_use_id: u.id,
+              content: opts.callTool(u.name, JSON.stringify(u.input || {})),
+            });
           } catch (e) {
-            results.push({ type: "tool_result", tool_use_id: u.id, is_error: true, content: String(e && e.message || e) });
+            results.push({
+              type: "tool_result",
+              tool_use_id: u.id,
+              is_error: true,
+              content: String(e?.message || e),
+            });
           }
         }
         messages.push({ role: "user", content: results });
@@ -88,16 +114,23 @@ function start(opts) {
       opts.status.textContent = "";
     } catch (e) {
       if (Anthropic && e instanceof Anthropic.APIError) opts.status.textContent = `${e.status || ""} ${e.message}`;
-      else opts.status.textContent = String(e && e.message || e);
+      else opts.status.textContent = String(e?.message || e);
       if (messages.length && messages[messages.length - 1].role === "user") messages.pop();
     } finally {
       opts.send.disabled = false;
     }
   }
 
-  const go = () => { const v = opts.input.value.trim(); if (!v) return; opts.input.value = ""; turn(v); };
+  const go = () => {
+    const v = opts.input.value.trim();
+    if (!v) return;
+    opts.input.value = "";
+    turn(v);
+  };
   opts.send.addEventListener("click", go);
-  opts.input.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) go(); });
+  opts.input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) go();
+  });
 }
 
 /** @type {any} */ (window).horeiAi = { start };
