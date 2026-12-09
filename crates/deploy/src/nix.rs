@@ -43,17 +43,17 @@ pub async fn eval(nix: &str, attr: &str) -> anyhow::Result<Derivation> {
         }
         let text = String::from_utf8(out.stdout).map_err(|e| anyhow::anyhow!("{program} printed non-UTF-8: {e}"))?;
         let mut lines = text.lines();
-        match (lines.next(), lines.next()) {
+        return match (lines.next(), lines.next()) {
             (Some(path), None) if path.starts_with('/') => Ok(path.to_string()),
             _ => anyhow::bail!("{program} {}: expected one store path, got {text:?}", args.join(" ")),
-        }
+        };
     };
     let drv = run("nix-instantiate", vec![nix.into(), "-A".into(), attr.into()]).await?;
     let out = run("nix-store", vec!["--query".into(), "--outputs".into(), drv.clone()]).await?;
-    Ok(Derivation {
-        drv,
-        out,
-    })
+    return Ok(Derivation {
+        drv: drv,
+        out: out,
+    });
 }
 
 /// Build a derivation (a no-op when its output is already in the store or a
@@ -70,7 +70,7 @@ pub async fn realise(drv: &str) -> Result<(), OpError> {
     if !status.success() {
         return Err(OpError::failed(format!("building {drv} failed ({status})")));
     }
-    Ok(())
+    return Ok(());
 }
 
 // Something nix builds that the deployment waits for, without using its output:

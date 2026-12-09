@@ -25,7 +25,7 @@ fn tree() -> PathBuf {
     std::fs::write(dir.join("_/abc/data/x.json"), "{\"plain\":true}").unwrap();
     std::fs::write(dir.join("_/abc/data/x.json.br"), "BR").unwrap();
     std::fs::write(dir.join("_/abc/data/x.json.gz"), "GZ").unwrap();
-    dir
+    return dir;
 }
 
 fn headers(pairs: &[(header::HeaderName, &str)]) -> HeaderMap {
@@ -33,16 +33,16 @@ fn headers(pairs: &[(header::HeaderName, &str)]) -> HeaderMap {
     for (k, v) in pairs {
         h.append(k.clone(), HeaderValue::from_str(v).unwrap());
     }
-    h
+    return h;
 }
 
 async fn body(r: Response<Body>) -> String {
     let bytes = r.into_body().collect().await.unwrap().to_bytes();
-    String::from_utf8(bytes.to_vec()).unwrap()
+    return String::from_utf8(bytes.to_vec()).unwrap();
 }
 
 fn hdr(r: &Response<Body>, k: header::HeaderName) -> Option<&str> {
-    r.headers().get(k).map(|v| v.to_str().unwrap())
+    return r.headers().get(k).map(|v| v.to_str().unwrap());
 }
 
 #[tokio::test]

@@ -56,7 +56,7 @@ fn main() -> Result<()> {
 
     // A store that cannot be read at all stops the server here.
     rt.block_on(content.start()).with_context(|| format!("loading content from {}", content.store.describe()))?;
-    match cli.cmd {
+    return match cli.cmd {
         Cmd::McpStdio => {
             let Some(version) = content.current() else {
                 bail!("no content to serve: {}", content.status().error.unwrap_or_default());
@@ -73,9 +73,9 @@ fn main() -> Result<()> {
                     refresher.refresh().await;
                 }
             });
-            http::serve(content, &listen, static_dir).await
+            return http::serve(content, &listen, static_dir).await;
         }),
-    }
+    };
 }
 
 fn stdio(service: &mcp::Service) -> Result<()> {
@@ -118,5 +118,5 @@ fn stdio(service: &mcp::Service) -> Result<()> {
         }
         out.flush()?;
     }
-    Ok(())
+    return Ok(());
 }

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo::rerun-if-env-changed=HOREI_PROVIDERS");
     let dir = std::env::var_os("HOREI_PROVIDERS").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/providers")
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/providers");
     });
     let dir = dir.canonicalize().unwrap_or(dir);
     println!("cargo::rustc-env=HOREI_PROVIDERS_BUILD={}", dir.display());

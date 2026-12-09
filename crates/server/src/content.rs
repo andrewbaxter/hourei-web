@@ -93,25 +93,25 @@ enum Outcome {
 
 impl Content {
     pub fn new(store: Store) -> Content {
-        Content {
-            store,
+        return Content {
+            store: store,
             current: RwLock::new(None),
             recent: Mutex::new(Vec::new()),
             status: RwLock::new(Status::default()),
-        }
+        };
     }
 
     pub fn current(&self) -> Option<Arc<Version>> {
-        self.current.read().expect("content lock").clone()
+        return self.current.read().expect("content lock").clone();
     }
 
     pub fn status(&self) -> Status {
-        self.status.read().expect("status lock").clone()
+        return self.status.read().expect("status lock").clone();
     }
 
     /// A loaded version by id.
     pub fn version(&self, id: &str) -> Option<Arc<Version>> {
-        self.recent.lock().expect("recent lock").iter().find(|v| v.manifest.id == id).cloned()
+        return self.recent.lock().expect("recent lock").iter().find(|v| v.manifest.id == id).cloned();
     }
 
     /// The first load. Errors reaching or reading the store are returned (the server
@@ -121,7 +121,7 @@ impl Content {
         self.store.check_readable().await?;
         let outcome = self.check().await;
         self.record(&outcome);
-        outcome.map(|_| ())
+        return outcome.map(|_| ());
     }
 
     /// One periodic check: failures are recorded and logged, never returned.
@@ -174,9 +174,9 @@ impl Content {
         // Why each newer version was passed over.
         let mut skipped: Vec<String> = Vec::new();
         let note = |skipped: &[String]| {
-            (!skipped.is_empty()).then(|| {
+            return (!skipped.is_empty()).then(|| {
                 format!("newer published content cannot be shown: {}", skipped.join("; "))
-            })
+            });
         };
         for (i, id) in candidates.iter().enumerate() {
             if shown.as_deref() == Some(id.as_str()) {
@@ -216,17 +216,17 @@ impl Content {
             recent.truncate(KEEP);
             return Ok(Outcome::Loaded(note(&skipped)));
         }
-        Ok(
+        return Ok(
             Outcome::Refused(
                 format!("no published version in {} can be shown: {}", self.store.describe(), skipped.join("; ")),
             ),
-        )
+        );
     }
 
     /// A file of a version that is not in memory (a page opened before a switch
     /// further back than `KEEP`), straight from the store.
     pub async fn fetch_file(&self, id: &str, file: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self.store.get(&content_key(id, file)).await?.map(|(b, _)| b))
+        return Ok(self.store.get(&content_key(id, file)).await?.map(|(b, _)| b));
     }
 }
 
@@ -238,17 +238,17 @@ pub fn load(manifest: Manifest, files: BTreeMap<String, Vec<u8>>) -> Result<Vers
     let files = files.into_iter().map(|(path, bytes)| {
         let gzip = (bytes.len() > 1024).then(|| gzip(&bytes));
         let etag = crate::http::etag_of(&bytes);
-        (path, File {
-            bytes,
-            gzip,
-            etag,
-        })
+        return (path, File {
+            bytes: bytes,
+            gzip: gzip,
+            etag: etag,
+        });
     }).collect();
-    Ok(Version {
-        manifest,
-        files,
+    return Ok(Version {
+        manifest: manifest,
+        files: files,
         service: Arc::new(service),
-    })
+    });
 }
 
 fn gzip(bytes: &[u8]) -> Vec<u8> {
@@ -256,7 +256,7 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
 
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     e.write_all(bytes).expect("writing to memory");
-    e.finish().expect("writing to memory")
+    return e.finish().expect("writing to memory");
 }
 #[cfg(test)]
 mod tests;

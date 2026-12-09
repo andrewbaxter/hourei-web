@@ -16,3 +16,6 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 clap = { version = "4", features = ["derive", "env"] }
 serde = { workspace = true, features = ["derive"] }
+
+[lints]
+workspace = true

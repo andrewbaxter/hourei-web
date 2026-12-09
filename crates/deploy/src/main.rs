@@ -156,28 +156,28 @@ enum Store {
 
 impl Store {
     async fn load_state(&self) -> Result<State> {
-        Ok(match self {
+        return Ok(match self {
             Store::File(s) => s.load().await?.0,
             Store::Gcs(_, _, s) => s.load().await?.0,
-        })
+        });
     }
 }
 
 fn load_state_file(path: &Path) -> Result<State> {
-    match std::fs::read_to_string(path) {
+    return match std::fs::read_to_string(path) {
         Ok(text) => {
             let json = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
             State::from_json(json).map_err(|e| anyhow!("{}: {e}", path.display()))
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::new()),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    }
+    };
 }
 
 fn encode_state(state: &State) -> Vec<u8> {
     let mut out = serde_json::to_vec_pretty(&state.to_json()).expect("state serializes");
     out.push(b'\n');
-    out
+    return out;
 }
 
 #[tokio::main]
@@ -207,14 +207,14 @@ async fn main() -> Result<()> {
         project: project.clone(),
         region: cli.region.clone(),
         name: cli.name.clone(),
-        image,
+        image: image,
         max_instances: cli.max_instances,
         domain: cli.domain.as_ref().map(|name| graph::Domain {
             name: name.trim_end_matches('.').to_string(),
             zone: cli.dns_zone.clone().unwrap_or_default(),
             zone_project: cli.dns_project.clone().unwrap_or_default(),
         }),
-        checks,
+        checks: checks,
         content_bucket: cli.content_bucket.clone().unwrap_or_else(|| format!("{project}-content")),
     };
     let store = match &cli.state_file {
@@ -315,7 +315,7 @@ async fn sanitize(store: &Store, registry: &Registry, local: Option<&Path>) -> R
         copy.save(&clean, &revision).await?;
         eprintln!("sanitized state: {}", bucket.describe(&key));
     }
-    Ok(())
+    return Ok(());
 }
 
 /// The google provider writes Go `log` lines (`2026/01/01 00:00:00 [DEBUG] …`) to
@@ -323,9 +323,9 @@ async fn sanitize(store: &Store, registry: &Registry, local: Option<&Path>) -> R
 /// real warnings and errors, drop the debug chatter.
 fn provider_log() -> impl Fn(&exterra_adastra::ProviderLog) + Send + Sync + 'static {
     let inner = exterra_adastra::log_stderr(exterra_adastra::LogLevel::Warn);
-    move |l: &exterra_adastra::ProviderLog| {
+    return move |l: &exterra_adastra::ProviderLog| {
         if !["[DEBUG]", "[TRACE]", "[INFO]"].iter().any(|t| l.message.contains(t)) {
             inner(l);
         }
-    }
+    };
 }

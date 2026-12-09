@@ -88,35 +88,35 @@ pub mod id {
     use adastra::NodeId;
 
     pub fn apis() -> NodeId {
-        NodeId::new("5b1fd3b0-54b6-4ad8-9d3f-3a3d9d8a40b7")
+        return NodeId::new("5b1fd3b0-54b6-4ad8-9d3f-3a3d9d8a40b7");
     }
 
     pub fn repository() -> NodeId {
-        NodeId::new("c2e4ad42-9a73-4d1f-8f7f-5f3c2a9d12e0")
+        return NodeId::new("c2e4ad42-9a73-4d1f-8f7f-5f3c2a9d12e0");
     }
 
     pub fn image() -> NodeId {
-        NodeId::new("7a0b5e5c-40f7-4a6b-9a39-1f0c7e0c2d61")
+        return NodeId::new("7a0b5e5c-40f7-4a6b-9a39-1f0c7e0c2d61");
     }
 
     pub fn service() -> NodeId {
-        NodeId::new("2d6a7b9e-2c0e-4a1f-8c8d-9b0e2f5a3c44")
+        return NodeId::new("2d6a7b9e-2c0e-4a1f-8c8d-9b0e2f5a3c44");
     }
 
     pub fn domain() -> NodeId {
-        NodeId::new("4f6a8c2e-0b1d-4e3f-a5c7-9d2b4f6e8a10")
+        return NodeId::new("4f6a8c2e-0b1d-4e3f-a5c7-9d2b4f6e8a10");
     }
 
     pub fn run_account() -> NodeId {
-        NodeId::new("9c4e2b7a-1d3f-4e8a-b6c5-7f0a2d9e1b34")
+        return NodeId::new("9c4e2b7a-1d3f-4e8a-b6c5-7f0a2d9e1b34");
     }
 
     pub fn checks() -> NodeId {
-        NodeId::new("e8d1c3a5-6f2b-4b9e-8a47-0c5d3e9f1a26")
+        return NodeId::new("e8d1c3a5-6f2b-4b9e-8a47-0c5d3e9f1a26");
     }
 
     pub fn content() -> NodeId {
-        NodeId::new("3b7e5d19-8c2a-4f60-9e14-6a0d2c8b5f73")
+        return NodeId::new("3b7e5d19-8c2a-4f60-9e14-6a0d2c8b5f73");
     }
 }
 
@@ -151,7 +151,7 @@ pub fn graph(cfg: &Config) -> Graph {
             .into();
     let mut graph = Graph::new();
     let mut api = |service: &str| {
-        BuildGoogleProjectService {
+        return BuildGoogleProjectService {
             id: id::apis().child(service),
             descriptor: format!("{service} API"),
             provider: provider.clone(),
@@ -159,7 +159,7 @@ pub fn graph(cfg: &Config) -> Graph {
         }.build().set_project(cfg.project.as_str())
             // Other things in the project may use the API; destroying this deployment must
             // not switch it off.
-            .set_disable_on_destroy(false).add(&mut graph)
+            .set_disable_on_destroy(false).add(&mut graph);
     };
     let run_api = api("run.googleapis.com");
     let iam_api = api("iam.googleapis.com");
@@ -174,12 +174,12 @@ pub fn graph(cfg: &Config) -> Graph {
             };
             let registry_api = api("artifactregistry.googleapis.com");
             let checks = cfg.checks.as_ref().map(|c| {
-                BuildNixBuild {
+                return BuildNixBuild {
                     id: id::checks(),
                     descriptor: "checks".into(),
                     drv: c.drv.as_str().into(),
                     out: c.out.as_str().into(),
-                }.build().add(&mut graph)
+                }.build().add(&mut graph);
             });
             let repository = BuildGoogleArtifactRegistryRepository {
                 id: id::repository(),
@@ -314,7 +314,7 @@ pub fn graph(cfg: &Config) -> Graph {
                     .set_containers(
                         Field::list(
                             [
-                                BuildGoogleCloudRunV2ServiceInputsTemplateContainers { image }
+                                BuildGoogleCloudRunV2ServiceInputsTemplateContainers { image: image }
                                     .build()
                                     .set_env(
                                         Field::list(
@@ -367,7 +367,7 @@ pub fn graph(cfg: &Config) -> Graph {
                 if let Some(n) = keep_until {
                     r = r.delete_after(EventRef::Delete(n));
                 }
-                r.add(graph)
+                return r.add(graph);
             };
 
         // Prove ownership: Cloud Run maps only domains the caller has verified.
@@ -430,5 +430,5 @@ pub fn graph(cfg: &Config) -> Graph {
             record(&mut graph, key, type_, Field::list(addrs.iter().copied()), None);
         }
     }
-    graph
+    return graph;
 }

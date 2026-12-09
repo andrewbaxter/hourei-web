@@ -41,7 +41,7 @@ use {
 };
 
 fn cfg(archive: &str) -> Config {
-    Config {
+    return Config {
         project: "proj".into(),
         region: "asia-northeast1".into(),
         name: "horei".into(),
@@ -50,7 +50,7 @@ fn cfg(archive: &str) -> Config {
         domain: None,
         checks: None,
         content_bucket: "proj-content".into(),
-    }
+    };
 }
 
 /// Records creates and deletes; outputs are the inputs plus whatever the real
@@ -67,23 +67,23 @@ impl ResourceType for Mock {
         for (k, v) in &self.extra {
             outputs[*k] = v.clone();
         }
-        Ok(Created {
+        return Ok(Created {
             outputs: Value::from(outputs),
             provider_state: Value::Null,
-        })
+        });
     }
 
     async fn delete(&self, ctx: &OpContext, _instance: &InstanceView, _params: &Json) -> Result<(), OpError> {
         self.log.lock().unwrap().push(format!("delete {}", ctx.node));
-        Ok(())
+        return Ok(());
     }
 
     fn schema(&self) -> Schema {
-        Schema::new().input(adastra::Pattern::root(), ChangePolicy::Replace)
+        return Schema::new().input(adastra::Pattern::root(), ChangePolicy::Replace);
     }
 
     async fn update(&self, _ctx: &OpContext, _instance: &InstanceView, _inputs: &Json) -> Result<Created, OpError> {
-        Err(OpError::RequiresReplace("mock".into()))
+        return Err(OpError::RequiresReplace("mock".into()));
     }
 }
 
@@ -111,21 +111,21 @@ fn mock_registry(graph: &Graph) -> (Registry, Arc<Mutex<Vec<String>>>) {
         }
         registry.register_untyped(def.type_id.clone(), Mock {
             log: log.clone(),
-            extra,
+            extra: extra,
         }).unwrap();
     }
-    (registry, log)
+    return (registry, log);
 }
 
 fn quiet() -> Options {
-    Options {
+    return Options {
         log: Log::silent(),
         ..Options::default()
-    }
+    };
 }
 
 fn position(log: &[String], entry: &str) -> usize {
-    log.iter().position(|l| l == entry).unwrap_or_else(|| panic!("{entry} not in {log:?}"))
+    return log.iter().position(|l| l == entry).unwrap_or_else(|| panic!("{entry} not in {log:?}"));
 }
 
 #[tokio::test]
@@ -195,7 +195,7 @@ async fn custom_domain_is_verified_before_mapping() {
     result.unwrap();
     let created = std::mem::take(&mut *log.lock().unwrap());
     let at = |k: &str| {
-        position(&created, &format!("create {}", graph::id::domain().child(k)))
+        return position(&created, &format!("create {}", graph::id::domain().child(k)));
     };
     assert!(at("verification-token") < at("txt"));
     assert!(at("txt") < at("verification"));
@@ -212,7 +212,7 @@ async fn custom_domain_is_verified_before_mapping() {
     result.unwrap();
     let deleted = std::mem::take(&mut *log.lock().unwrap());
     let at = |k: &str| {
-        position(&deleted, &format!("delete {}", graph::id::domain().child(k)))
+        return position(&deleted, &format!("delete {}", graph::id::domain().child(k)));
     };
     assert!(at("mapping") < at("verification"));
     assert!(at("verification") < at("txt"));
@@ -249,18 +249,18 @@ async fn sanitized_state_diffs_clean_and_shows_image_replacement() {
 
 fn drv(name: &str, hash: char) -> crate::nix::Derivation {
     let h: String = std::iter::repeat_n(hash, 32).collect();
-    crate::nix::Derivation {
+    return crate::nix::Derivation {
         drv: format!("/nix/store/{h}-{name}.drv"),
         out: format!("/nix/store/{h}-{name}"),
-    }
+    };
 }
 
 fn built(image: char, checks: char) -> Config {
-    Config {
+    return Config {
         image: ImageSource::Build(drv("horei-image.tar.gz", image)),
         checks: Some(drv("horei-checks", checks)),
         ..cfg("")
-    }
+    };
 }
 
 /// The checks build before the image is pushed, and each rebuilds only when its
@@ -274,7 +274,7 @@ async fn checks_build_before_the_push_and_only_when_changed() {
     let log = log.lock().unwrap().clone();
     let at = |id: adastra::NodeId| {
         let line = format!("create {id}");
-        log.iter().position(|l| *l == line).expect(&line)
+        return log.iter().position(|l| *l == line).expect(&line);
     };
     assert!(at(graph::id::checks()) < at(graph::id::image()), "{log:?}");
     let tests_only =
@@ -324,13 +324,13 @@ fn image_tags_follow_the_nix_hash() {
 }
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    return TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
 }
 
 fn on_path(bin: &str) -> bool {
-    std::env::var_os("PATH")
+    return std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
-        .unwrap_or(false)
+        .unwrap_or(false);
 }
 
 struct Child(std::process::Child);

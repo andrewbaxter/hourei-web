@@ -31,7 +31,7 @@ fn tempdir(name: &str) -> PathBuf {
         Err(e) => panic!("clearing {}: {e}", p.display()),
     }
     std::fs::create_dir_all(&p).unwrap();
-    p
+    return p;
 }
 
 /// A small content version as `horei-site generate` lays it out: the export (with
@@ -114,7 +114,7 @@ fn fake_gcs(root: &Path) -> (FakeGcs, String) {
 }
 
 async fn body(r: http::Response<htwrap::htserve::responses::Body>) -> Vec<u8> {
-    r.into_body().collect().await.unwrap().to_bytes().to_vec()
+    return r.into_body().collect().await.unwrap().to_bytes().to_vec();
 }
 
 #[tokio::test]

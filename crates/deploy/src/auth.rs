@@ -20,7 +20,7 @@ use {
 const TOKEN_VAR: &str = "GOOGLE_OAUTH_ACCESS_TOKEN";
 
 fn var(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
+    return std::env::var(name).ok().filter(|v| !v.is_empty());
 }
 
 /// A bearer token for the pieces that call Google APIs themselves.
@@ -28,11 +28,11 @@ pub struct Tokens(String);
 
 impl Tokens {
     pub fn from_env() -> Option<Tokens> {
-        var(TOKEN_VAR).map(Tokens)
+        return var(TOKEN_VAR).map(Tokens);
     }
 
     pub async fn token(&self) -> Result<String> {
-        Ok(self.0.clone())
+        return Ok(self.0.clone());
     }
 }
 
@@ -42,8 +42,8 @@ pub fn store_auth() -> Result<GcsAuth> {
     if var("GOOGLE_APPLICATION_CREDENTIALS").is_some() {
         return from_env();
     }
-    match var(TOKEN_VAR) {
+    return match var(TOKEN_VAR) {
         Some(t) => Ok(GcsAuth::AccessToken(t)),
         None => from_env(),
-    }
+    };
 }

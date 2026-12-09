@@ -26,26 +26,26 @@ impl Bucket {
                 .ok()
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| "https://storage.googleapis.com".into());
-        Bucket::with_endpoint(name, auth, &endpoint)
+        return Bucket::with_endpoint(name, auth, &endpoint);
     }
 
     pub fn with_endpoint(name: &str, auth: GcsAuth, endpoint: &str) -> Bucket {
-        Bucket {
+        return Bucket {
             name: name.into(),
             endpoint: endpoint.trim_end_matches('/').into(),
-            auth,
-        }
+            auth: auth,
+        };
     }
 
     /// The store for `key` (`a/b/c`, adastra adds `.json`; a trailing `.json` is
     /// accepted and dropped).
     pub fn store(&self, key: &str) -> Result<GcsStore> {
         let key = key.strip_suffix(".json").unwrap_or(key);
-        Ok(
+        return Ok(
             GcsStore::new(self.auth.clone(), &self.name, key.split('/'))
                 .map_err(|e| anyhow!("{e}"))?
                 .with_endpoint(&self.endpoint),
-        )
+        );
     }
 
     pub fn describe(&self, key: &str) -> String {

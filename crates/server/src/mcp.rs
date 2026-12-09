@@ -205,13 +205,13 @@ fn with_view_args(mut t: Json) -> Json {
             "description": "Bill ids to apply to enacted law"
         }));
     }
-    t
+    return t;
 }
 
 /// A file of a content version as text.
 fn text<'f>(files: &'f BTreeMap<String, Vec<u8>>, path: &str) -> Result<&'f str> {
     let bytes = files.get(path).with_context(|| format!("{path} is missing"))?;
-    std::str::from_utf8(bytes).with_context(|| format!("{path} is not UTF-8"))
+    return std::str::from_utf8(bytes).with_context(|| format!("{path} is not UTF-8"));
 }
 
 fn err(code: i64, message: impl ToString) -> Json {
@@ -238,7 +238,7 @@ impl Service {
             service.views.insert(v.id.clone(), Self::state(export, files, &format!("view/{}/", v.id))?);
         }
         service.full = full;
-        Ok(service)
+        return Ok(service);
     }
 
     fn state(export: Export, files: &BTreeMap<String, Vec<u8>>, prefix: &str) -> Result<Self> {
@@ -269,14 +269,14 @@ impl Service {
                 used_by.entry(dep.clone()).or_default().push(d.name.clone());
             }
         }
-        Ok(Service {
-            export,
-            index,
-            laws,
-            used_by,
+        return Ok(Service {
+            export: export,
+            index: index,
+            laws: laws,
+            used_by: used_by,
             views: BTreeMap::new(),
             full: Export::default(),
-        })
+        });
     }
 
     /// The state of the law a call asks about: bills if given, else the law in force
@@ -303,10 +303,10 @@ impl Service {
                 self.full.in_force(&date).map(|v| v.id.as_str())
             },
         };
-        Ok(match id {
+        return Ok(match id {
             Some(id) => self.views.get(id).unwrap_or(self),
             None => self,
-        })
+        });
     }
 
     fn list_views(&self) -> Json {
@@ -389,7 +389,7 @@ impl Service {
             },
             _ => Err(err(-32601, format!("method not found: {method}"))),
         };
-        Some(match result {
+        return Some(match result {
             Ok(r) => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -400,7 +400,7 @@ impl Service {
                 "id": id,
                 "error": e
             }),
-        })
+        });
     }
 
     fn call(&self, params: &Json) -> std::result::Result<Json, Json> {
@@ -446,14 +446,14 @@ impl Service {
                     serde_json::from_value(
                         args.get("inputs").cloned().unwrap_or(json!({ })),
                     ).map_err(|e| format!("inputs: {e}. {INPUT_FORMAT}"))?;
-                Interpreter::new(&state.export)
+                return Interpreter::new(&state.export)
                     .evaluate(rule, &inputs)
                     .map(|r| json!(r))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string());
             })(),
             _ => return Err(err(-32602, format!("unknown tool {name}"))),
         };
-        Ok(match out {
+        return Ok(match out {
             Ok(v) => {
                 json!({
                     "content":[{
@@ -470,14 +470,14 @@ impl Service {
                 }],
                 "isError": true
             }),
-        })
+        });
     }
 
     fn list_laws(&self) -> std::result::Result<Json, String> {
         if let Some(i) = self.index.get("instruments") {
             return Ok(i.clone());
         }
-        Ok(json!(self.export.instruments))
+        return Ok(json!(self.export.instruments));
     }
 
     fn list_rules(&self) -> Json {
@@ -562,7 +562,7 @@ impl Service {
             if n.get("path").and_then(|p| p.as_str()) == Some(path) {
                 return Some(n);
             }
-            n.get("children")?.as_array()?.iter().find_map(|c| find(c, path))
+            return n.get("children")?.as_array()?.iter().find_map(|c| find(c, path));
         }
 
         fn trim(n: &Json, depth: usize) -> Json {
@@ -574,7 +574,7 @@ impl Service {
                     obj.insert("children".into(), json!(cs.iter().map(|c| trim(c, depth - 1)).collect::<Vec<_>>()));
                 }
             }
-            o
+            return o;
         }
 
         let node = find(&law["root"], path).ok_or_else(|| format!("no element {path} in {law_id}"))?;
@@ -598,13 +598,13 @@ impl Service {
                     "evaluable": matches !(d.ir, Some(Decl::Function { .. }))
                 }))
                 .collect();
-        Ok(json!({
+        return Ok(json!({
             "law_id": law_id,
             "title": law["title"],
             "revision_id": law["revision_id"],
             "element": trim(node, depth),
             "declarations": decls
-        }))
+        }));
     }
 
     fn get_declaration(&self, name: &str) -> std::result::Result<Json, String> {
@@ -618,6 +618,6 @@ impl Service {
                 "title": p.instrument.title
             });
         }
-        Ok(v)
+        return Ok(v);
     }
 }

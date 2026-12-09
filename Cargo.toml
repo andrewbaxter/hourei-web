@@ -14,3 +14,9 @@ license = "0BSD"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+
+# rust-ai-lint asks for explicit `return` and `field: field`; clippy by
+# default asks for the opposite.
+[workspace.lints.clippy]
+needless_return = "allow"
+redundant_field_names = "allow"

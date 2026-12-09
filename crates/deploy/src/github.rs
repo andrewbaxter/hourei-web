@@ -27,18 +27,18 @@ use {
 const MARKER: &str = "<!-- horei-deploy-diff -->";
 
 fn env(name: &str) -> Result<String> {
-    std::env::var(name)
+    return std::env::var(name)
         .ok()
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| anyhow!("{name} is not set (only GitHub Actions can comment)"))
+        .ok_or_else(|| anyhow!("{name} is not set (only GitHub Actions can comment)"));
 }
 
 fn who(node: &adastra::NodeId, descriptor: &str) -> String {
-    if descriptor.is_empty() {
+    return if descriptor.is_empty() {
         node.to_string()
     } else {
         format!("{node} ({descriptor})")
-    }
+    };
 }
 
 fn show_value(out: &mut String, sign: char, label: &str, value: &DeployValue) {
@@ -111,7 +111,7 @@ pub(crate) fn render(report: &DiffReport) -> String {
         }
         show_action(&mut out, action);
     }
-    out
+    return out;
 }
 
 /// The comment body for a diff report.
@@ -139,7 +139,7 @@ pub fn summarize(markdown: &str) -> Result<()> {
                 .with_context(|| format!("opening {path}"))?;
         writeln!(f, "{markdown}")?;
     }
-    Ok(())
+    return Ok(());
 }
 
 /// Create or update this pull request's diff comment.
@@ -166,7 +166,7 @@ pub async fn comment(body: &str) -> Result<()> {
         if !status.is_success() {
             bail!("GitHub answered {status}: {text}");
         }
-        Ok::<Value, anyhow::Error>(serde_json::from_str(&text).unwrap_or(Value::Null))
+        return Ok::<Value, anyhow::Error>(serde_json::from_str(&text).unwrap_or(Value::Null));
     };
     let mut existing = None;
     for page in 1.. {
@@ -198,7 +198,7 @@ pub async fn comment(body: &str) -> Result<()> {
             }))).await?;
         },
     }
-    Ok(())
+    return Ok(());
 }
 
 #[cfg(test)]

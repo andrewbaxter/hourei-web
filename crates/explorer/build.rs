@@ -25,7 +25,7 @@ enum Ty {
 
 impl Ty {
     fn rust(self) -> &'static str {
-        match self {
+        return match self {
             Ty::Str => "String",
             Ty::OptStr => "Option<String>",
             Ty::Bool => "bool",
@@ -35,11 +35,11 @@ impl Ty {
             Ty::ArrEl => "Vec<El>",
             Ty::Arr2El => "Vec<Vec<El>>",
             Ty::ArrStr => "Vec<String>",
-        }
+        };
     }
 
     fn ts(self) -> (&'static str, bool) {
-        match self {
+        return match self {
             Ty::Str => ("string", false),
             Ty::OptStr => ("string", true),
             Ty::Bool => ("boolean", false),
@@ -49,12 +49,12 @@ impl Ty {
             Ty::ArrEl => ("HTMLElement[]", false),
             Ty::Arr2El => ("HTMLElement[][]", false),
             Ty::ArrStr => ("string[]", false),
-        }
+        };
     }
 
     /// Expression converting a Rust value `v` of this type to a JsValue.
     fn to_js(self, v: &str) -> String {
-        match self {
+        return match self {
             Ty::Str => format!("JsValue::from_str(&{v})"),
             Ty::OptStr => format!("match &{v} {{ Some(s) => JsValue::from_str(s), None => JsValue::UNDEFINED }}"),
             Ty::Bool => format!("JsValue::from_bool({v})"),
@@ -66,7 +66,7 @@ impl Ty {
                 "{v}.iter().map(|r| JsValue::from(r.iter().map(JsValue::from).collect::<js_sys::Array>())).collect::<js_sys::Array>().into()"
             ),
             Ty::ArrStr => format!("{v}.iter().map(|s| JsValue::from_str(s)).collect::<js_sys::Array>().into()"),
-        }
+        };
     }
 }
 
@@ -163,7 +163,7 @@ fn pascal(s: &str) -> String {
             out.push(c);
         }
     }
-    out
+    return out;
 }
 
 fn snake(s: &str) -> String {
@@ -176,7 +176,7 @@ fn snake(s: &str) -> String {
             out.push(c);
         }
     }
-    out
+    return out;
 }
 
 fn main() {

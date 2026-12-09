@@ -51,7 +51,7 @@ const MAX_BODY: usize = 4 << 20;
 struct Mcp(Arc<Content>);
 
 fn status(code: StatusCode) -> Response<Body> {
-    Response::builder().status(code).body(body_empty()).unwrap()
+    return Response::builder().status(code).body(body_empty()).unwrap();
 }
 
 #[async_trait::async_trait]
@@ -148,7 +148,7 @@ const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const REVALIDATE: &str = "no-cache";
 
 fn content_type(p: &Path) -> &'static str {
-    match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
+    return match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "html" => "text/html; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -158,7 +158,7 @@ fn content_type(p: &Path) -> &'static str {
         "png" => "image/png",
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
-    }
+    };
 }
 
 /// Precompressed variants the client accepts, best first, as (file extension,
@@ -170,33 +170,33 @@ fn accepted_encodings(headers: &http::HeaderMap) -> Vec<(&'static str, &'static 
             let mut parts = item.split(';').map(str::trim);
             let name = parts.next().unwrap_or("").to_ascii_lowercase();
             let refused = parts.any(|p| {
-                p.strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()).is_some_and(|q| q == 0.0)
+                return p.strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()).is_some_and(|q| q == 0.0);
             });
             if !refused {
                 ok.push(name);
             }
         }
     }
-    [("br", "br"), ("gz", "gzip")].into_iter().filter(|(_, enc)| ok.iter().any(|o| o == enc)).collect()
+    return [("br", "br"), ("gz", "gzip")].into_iter().filter(|(_, enc)| ok.iter().any(|o| o == enc)).collect();
 }
 
 fn etag_matches(headers: &http::HeaderMap, etag: &str) -> bool {
-    headers.get_all(header::IF_NONE_MATCH).iter().any(|v| {
-        v
+    return headers.get_all(header::IF_NONE_MATCH).iter().any(|v| {
+        return v
             .to_str()
             .unwrap_or("")
             .split(',')
             .map(str::trim)
-            .any(|t| t == "*" || t.trim_start_matches("W/") == etag)
-    })
+            .any(|t| t == "*" || t.trim_start_matches("W/") == etag);
+    });
 }
 
 impl Static {
     fn new(root: PathBuf) -> Static {
-        Static {
-            root,
+        return Static {
+            root: root,
             etags: Default::default(),
-        }
+        };
     }
 
     async fn respond(&self, method: &http::Method, subpath: &str, headers: &http::HeaderMap) -> Response<Body> {
@@ -278,7 +278,7 @@ impl Static {
                 Err(_) => return status(StatusCode::NOT_FOUND),
             },
         };
-        r.body(body_full(data)).unwrap()
+        return r.body(body_full(data)).unwrap();
     }
 }
 
@@ -328,7 +328,7 @@ impl ContentFiles {
                 return status(StatusCode::NOT_FOUND);
             };
             let gzip = f.gzip.as_ref().filter(|_| {
-                accepted_encodings(headers).iter().any(|(_, enc)| *enc == "gzip")
+                return accepted_encodings(headers).iter().any(|(_, enc)| *enc == "gzip");
             });
             let etag = if gzip.is_some() {
                 format!("{}-gz\"", f.etag.trim_end_matches('"'))
@@ -360,7 +360,7 @@ impl ContentFiles {
         }
 
         // A version no longer in memory (a page opened long before a switch).
-        match self.0.fetch_file(id, file).await {
+        return match self.0.fetch_file(id, file).await {
             Ok(Some(bytes)) => Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CACHE_CONTROL, IMMUTABLE)
@@ -381,7 +381,7 @@ impl ContentFiles {
                     .body(body_full(why.into_bytes()))
                     .unwrap()
             },
-        }
+        };
     }
 }
 

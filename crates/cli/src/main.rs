@@ -102,5 +102,5 @@ fn main() -> Result<()> {
             }
         },
     }
-    Ok(())
+    return Ok(());
 }

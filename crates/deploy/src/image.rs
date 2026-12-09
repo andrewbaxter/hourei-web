@@ -64,11 +64,11 @@ resource!{
             args.push(format!("docker://{tagged}"));
             skopeo(&args).await?;
             let digest = self.digest(&tagged, inputs.insecure).await?;
-            Ok(format!("{}@{digest}", inputs.repository))
+            return Ok(format!("{}@{digest}", inputs.repository));
         }).await?;
         Ok(TypedCreated::new(PushedImageOutputFields {
             tagged: Field::lit(&tagged),
-            reference,
+            reference: reference,
         }))
     }
     async fn delete(_ctx, _instance, _params) {
@@ -117,7 +117,7 @@ impl PushedImageRegistration {
             flags.push(format!("{prefix}creds"));
             flags.push(format!("oauth2accesstoken:{token}"));
         }
-        Ok(flags)
+        return Ok(flags);
     }
 
     async fn digest(&self, tagged: &str, insecure: bool) -> Result<String, String> {
@@ -129,7 +129,7 @@ impl PushedImageRegistration {
         if !digest.starts_with("sha256:") {
             return Err(format!("skopeo inspect returned no digest: {out}"));
         }
-        Ok(digest.to_string())
+        return Ok(digest.to_string());
     }
 }
 
@@ -147,7 +147,7 @@ pub fn tag_for(archive: &str) -> String {
     use sha2::Digest;
 
     let h = sha2::Sha256::digest(archive.as_bytes());
-    h.iter().take(16).map(|b| format!("{b:02x}")).collect()
+    return h.iter().take(16).map(|b| format!("{b:02x}")).collect();
 }
 
 async fn skopeo(args: &[String]) -> Result<String, String> {
@@ -163,11 +163,11 @@ async fn skopeo(args: &[String]) -> Result<String, String> {
             .map_err(|e| format!("running skopeo: {e} (is it on PATH?)"))?;
     if !out.status.success() {
         let shown: Vec<&str> = args.iter().map(|a| {
-            if a.starts_with("oauth2accesstoken:") {
+            return if a.starts_with("oauth2accesstoken:") {
                 "oauth2accesstoken:…"
             } else {
                 a.as_str()
-            }
+            };
         }).collect();
         return Err(
             format!(
@@ -178,5 +178,5 @@ async fn skopeo(args: &[String]) -> Result<String, String> {
             ),
         );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    return Ok(String::from_utf8_lossy(&out.stdout).to_string());
 }
