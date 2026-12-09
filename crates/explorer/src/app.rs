@@ -1012,106 +1012,112 @@ fn term_card(decl: &str, term: &horei_api::Term, provision: Option<&horei_api::P
 }
 
 // ---- routing --------------------------------------------------------------------------
-pub async fn main() {
-    let body = js::document().body().expect("body");
-    body.set_inner_html("");
-    body.append_child(&note(&t("loading"))).unwrap();
-    let loaded: Result<Root, JsValue> = async {
-        let status = content_status().await?;
-        let Some(id) = status.id.clone() else {
-            return Err(
-                JsValue::from_str(
-                    &format!(
-                        "No corpus content is available: {}",
-                        status.error.as_deref().unwrap_or("the server gave no reason")
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    std::panic::set_hook(Box::new(|info| {
+        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&info.to_string()));
+    }));
+    wasm_bindgen_futures::spawn_local(async move {
+        let body = js::document().body().expect("body");
+        body.set_inner_html("");
+        body.append_child(&note(&t("loading"))).unwrap();
+        let loaded: Result<Root, JsValue> = async {
+            let status = content_status().await?;
+            let Some(id) = status.id.clone() else {
+                return Err(
+                    JsValue::from_str(
+                        &format!(
+                            "No corpus content is available: {}",
+                            status.error.as_deref().unwrap_or("the server gave no reason")
+                        ),
                     ),
-                ),
-            );
-        };
-
-        // The server shows only versions it reads; a page older than the server (cached
-        // across a deploy) may not.
-        if let Some(v) = status.ir_version.filter(|v| *v > horei_api::IR_VERSION) {
-            return Err(
-                JsValue::from_str(
-                    &format!(
-                        "The content is in export format {v}, but this page reads up to {}; reload to get the newer page.",
-                        horei_api::IR_VERSION
-                    ),
-                ),
-            );
-        }
-        if let Some(v) = status.site_version.filter(|v| *v > horei_api::SITE_VERSION) {
-            return Err(
-                JsValue::from_str(
-                    &format!(
-                        "The content is in data format {v}, but this page reads up to {}; reload to get the newer page.",
-                        horei_api::SITE_VERSION
-                    ),
-                ),
-            );
-        }
-        CONTENT.with(|c| *c.borrow_mut() = Some((id, status)));
-        let index_text = js::fetch_text(&content_url("index.json")).await?;
-        let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
-        let index: Json = serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        return Ok(Root {
-            index: index,
-            export: export,
-            views: RefCell::new(BTreeMap::new()),
-        });
-    }.await;
-    match loaded {
-        Ok(r) => ROOT.with(|s| *s.borrow_mut() = Some(Rc::new(r))),
-        Err(e) => {
-            body.set_inner_html("");
-            body.append_child(&leaf_pre(LeafPreArgs { text: js::error_text(&e) }).root).unwrap();
-            return;
-        },
-    }
-    wasm_bindgen_futures::spawn_local(async {
-        loop {
-            {
-                let ms: i32 = 5 * 60 * 1000;
-                let p = js_sys::Promise::new(&mut |resolve, _| {
-                    js::window()
-                        .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
-                        .expect("setTimeout");
-                });
-                wasm_bindgen_futures::JsFuture::from(p).await.expect("a timer promise only resolves");
-            }
-            let update = content_status().await;
-            let failure = match update {
-                Ok(status) => {
-                    CONTENT.with(|c| {
-                        if let Some((_, s)) = c.borrow_mut().as_mut() {
-                            *s = status;
-                        }
-                    });
-                    None
-                },
-                Err(e) => Some(format!("{}: {}", t("contentCheckFailed"), js::error_text(&e))),
+                );
             };
-            if let Some(el) = js::document().get_element_by_id("content-status") {
-                fill_content_notice(&el);
-                if let Some(f) = failure {
-                    el.append_child(&note(&f)).unwrap();
+
+            // The server shows only versions it reads; a page older than the server (cached
+            // across a deploy) may not.
+            if let Some(v) = status.ir_version.filter(|v| *v > horei_api::IR_VERSION) {
+                return Err(
+                    JsValue::from_str(
+                        &format!(
+                            "The content is in export format {v}, but this page reads up to {}; reload to get the newer page.",
+                            horei_api::IR_VERSION
+                        ),
+                    ),
+                );
+            }
+            if let Some(v) = status.site_version.filter(|v| *v > horei_api::SITE_VERSION) {
+                return Err(
+                    JsValue::from_str(
+                        &format!(
+                            "The content is in data format {v}, but this page reads up to {}; reload to get the newer page.",
+                            horei_api::SITE_VERSION
+                        ),
+                    ),
+                );
+            }
+            CONTENT.with(|c| *c.borrow_mut() = Some((id, status)));
+            let index_text = js::fetch_text(&content_url("index.json")).await?;
+            let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
+            let index: Json = serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            return Ok(Root {
+                index: index,
+                export: export,
+                views: RefCell::new(BTreeMap::new()),
+            });
+        }.await;
+        match loaded {
+            Ok(r) => ROOT.with(|s| *s.borrow_mut() = Some(Rc::new(r))),
+            Err(e) => {
+                body.set_inner_html("");
+                body.append_child(&leaf_pre(LeafPreArgs { text: js::error_text(&e) }).root).unwrap();
+                return;
+            },
+        }
+        wasm_bindgen_futures::spawn_local(async {
+            loop {
+                {
+                    let ms: i32 = 5 * 60 * 1000;
+                    let p = js_sys::Promise::new(&mut |resolve, _| {
+                        js::window()
+                            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms)
+                            .expect("setTimeout");
+                    });
+                    wasm_bindgen_futures::JsFuture::from(p).await.expect("a timer promise only resolves");
+                }
+                let update = content_status().await;
+                let failure = match update {
+                    Ok(status) => {
+                        CONTENT.with(|c| {
+                            if let Some((_, s)) = c.borrow_mut().as_mut() {
+                                *s = status;
+                            }
+                        });
+                        None
+                    },
+                    Err(e) => Some(format!("{}: {}", t("contentCheckFailed"), js::error_text(&e))),
+                };
+                if let Some(el) = js::document().get_element_by_id("content-status") {
+                    fill_content_notice(&el);
+                    if let Some(f) = failure {
+                        el.append_child(&note(&f)).unwrap();
+                    }
                 }
             }
+        });
+        {
+            let target: &web_sys::EventTarget = &js::window();
+            let event: &str = "hashchange";
+            let f = |_: web_sys::Event| {
+                wasm_bindgen_futures::spawn_local(route())
+            };
+            let c = js::Listener::new(f);
+            target.add_event_listener_with_callback(event, c.as_ref().unchecked_ref()).expect("listener");
+            js::APP_CLOSURES.with(|v| v.borrow_mut().push(c));
         }
+        route().await;
     });
-    {
-        let target: &web_sys::EventTarget = &js::window();
-        let event: &str = "hashchange";
-        let f = |_: web_sys::Event| {
-            wasm_bindgen_futures::spawn_local(route())
-        };
-        let c = js::Listener::new(f);
-        target.add_event_listener_with_callback(event, c.as_ref().unchecked_ref()).expect("listener");
-        js::APP_CLOSURES.with(|v| v.borrow_mut().push(c));
-    }
-    route().await;
 }
 
 /// What the server says about the content (`content/latest.json`).
