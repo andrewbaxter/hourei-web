@@ -43,24 +43,20 @@ env:
 
 jobs:
   # Formatting and lint (nix/lint.sh, also the pre-commit hook): fails if
-  # anything is unformatted or rust-ai-lint finds a problem. rust-ai-lint
-  # checks the commits since the base, so this needs the history.
+  # anything is unformatted or rust-ai-lint finds a problem.
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
-          fetch-depth: 0
       - uses: cachix/install-nix-action@v31
       - uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
           use-gha-cache: true
           use-flakehub: false
       - run: nix-build -A lint -o lint
-      - run: lint/bin/lint --against "$BASE"
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+      - run: lint/bin/lint --check
 
   # Fork PRs get no OIDC token, so they are skipped.
   diff:

@@ -7,12 +7,17 @@
 #
 # Run by .githooks/pre-commit on what is being committed: formatting is fixed
 # in the commit (and in the working tree where it matches the commit), and the
-# commit stops on lint problems. By hand, `lint` formats the working tree. CI
-# runs `lint --against <base>`, which fails if anything was not formatted.
+# commit stops on lint problems. rust-ai-lint also keeps comments as they were
+# in HEAD, so comments change only in commits that change nothing else. By
+# hand, `lint` formats the working tree.
+#
+# CI runs `lint --check` on a clean checkout: every Rust file counts as
+# changed (against HEAD, so no comment is touched), and it fails on any lint
+# problem or anything that was not formatted.
 
-against=""
-if [ "${1:-}" = "--against" ]; then
-  against=$2
+check=""
+if [ "${1:-}" = "--check" ]; then
+  check=1
 fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
@@ -77,10 +82,16 @@ if [ "${#site[@]}" -gt 0 ]; then
 fi
 
 if [ -f Cargo.toml ]; then
-  rust-ai-lint ${against:+--against "$against"} || status=1
+  if [ -n "$check" ]; then
+    # A trailing newline makes a file count as changed; formatting drops it.
+    while IFS= read -r -d '' path; do
+      echo >>"$path"
+    done < <(git ls-files -z '*.rs')
+  fi
+  rust-ai-lint || status=1
 fi
 
-if [ -n "$against" ] && ! git diff --exit-code --stat; then
+if [ -n "$check" ] && ! git diff --exit-code --stat; then
   echo "lint: the files above are not formatted; run lint and commit the result" >&2
   status=1
 fi
