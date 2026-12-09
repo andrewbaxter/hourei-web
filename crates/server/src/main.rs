@@ -3,14 +3,11 @@ mod http;
 mod mcp;
 
 use {
+    aargvark::Aargvark,
     anyhow::{
         Context,
         Result,
         bail,
-    },
-    clap::{
-        Parser,
-        Subcommand,
     },
     htwrap::htserve::{
         handler::{
@@ -28,36 +25,47 @@ use {
 };
 
 //# genemichaels-norm-skip
-#[derive(Parser)]
-#[command(name = "horei-server", about = "MCP server and static host for the Horei corpus")]
-struct Cli {
-    #[arg(long, env = "HOREI_CONTENT")]
-    content: String,
-    #[command(subcommand)]
+#[derive(Aargvark)]
+struct Args {
+    content: Option<String>,
     cmd: Cmd,
 }
 
 //# genemichaels-norm-skip
-#[derive(Subcommand)]
+#[derive(Aargvark)]
+#[vark(break_help)]
 enum Cmd {
     McpStdio,
     Serve {
-        #[arg(long, default_value = "127.0.0.1:8080")]
-        listen: String,
-        #[arg(long = "static")]
+        listen: Option<String>,
+        #[vark(flag = "--static")]
         static_dir: Option<PathBuf>,
-        #[arg(long, default_value_t = 60)]
-        refresh_seconds: u64,
+        refresh_seconds: Option<u64>,
     },
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
-    let store = horei_site::store::Store::parse(&cli.content)?;
+    let args = aargvark::vark::<Args>();
+    let content = match args.content {
+        Some(content) => content,
+        None => match std::env::var("HOREI_CONTENT") {
+            Ok(content) => content,
+            Err(std::env::VarError::NotPresent) => {
+                bail!("the following required arguments were not provided: --content <CONTENT>")
+            },
+            Err(std::env::VarError::NotUnicode(_)) => bail!("invalid UTF-8 in HOREI_CONTENT"),
+        },
+    };
+    if let Cmd::Serve { static_dir: Some(dir), .. } = &args.cmd {
+        if dir.as_os_str().is_empty() {
+            bail!("a value is required for '--static <STATIC_DIR>' but none was supplied");
+        }
+    }
+    let store = horei_site::store::Store::parse(&content)?;
     let content = Arc::new(content::Content::new(store));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("starting the async runtime")?;
     rt.block_on(content.start()).with_context(|| format!("loading content from {}", content.store.describe()))?;
-    return match cli.cmd {
+    return match args.cmd {
         Cmd::McpStdio => {
             let Some(version) = content.current() else {
                 bail!("no content to serve: {}", content.status().error.unwrap_or_default());
@@ -106,6 +114,8 @@ fn main() -> Result<()> {
             Ok(())
         },
         Cmd::Serve { listen, static_dir, refresh_seconds } => rt.block_on(async move {
+            let listen = listen.unwrap_or_else(|| "127.0.0.1:8080".to_string());
+            let refresh_seconds = refresh_seconds.unwrap_or(60);
             let refresher = content.clone();
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(refresh_seconds.max(1)));

@@ -1210,8 +1210,8 @@ dependencies = [
 name = "horei"
 version = "0.1.0"
 dependencies = [
+ "aargvark",
  "anyhow",
- "clap",
  "horei-api",
  "horei-eval",
  "serde",
@@ -1234,9 +1234,9 @@ dependencies = [
 name = "horei-deploy"
 version = "0.1.0"
 dependencies = [
+ "aargvark",
  "adastra",
  "anyhow",
- "clap",
  "exterra-adastra",
  "reqwest",
  "serde",
@@ -1276,8 +1276,8 @@ dependencies = [
 name = "horei-server"
 version = "0.1.0"
 dependencies = [
+ "aargvark",
  "anyhow",
- "clap",
  "flate2",
  "horei-api",
  "horei-eval",

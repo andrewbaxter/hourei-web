@@ -1,12 +1,22 @@
 use {
+    aargvark::{
+        Aargvark,
+        base::{
+            PeekR,
+            R,
+            VarkState,
+        },
+        help::{
+            HelpPattern,
+            HelpPatternElement,
+            HelpState,
+        },
+        traits::AargvarkTrait,
+    },
     anyhow::{
         Context,
         Result,
         bail,
-    },
-    clap::{
-        Parser,
-        Subcommand,
     },
     horei_api::{
         Decl,
@@ -24,17 +34,15 @@ use {
 };
 
 //# genemichaels-norm-skip
-#[derive(Parser)]
-#[command(name = "horei", about = "Tools over the Lean corpus export (corpus.json)")]
-struct Cli {
-    #[arg(long, env = "HOREI_CORPUS", default_value = "laws/lean/.lake/build/corpus.json")]
-    corpus: PathBuf,
-    #[command(subcommand)]
+#[derive(Aargvark)]
+struct Args {
+    corpus: Option<PathBuf>,
     cmd: Cmd,
 }
 
 //# genemichaels-norm-skip
-#[derive(Subcommand)]
+#[derive(Aargvark)]
+#[vark(break_help)]
 enum Cmd {
     CheckVectors,
     List,
@@ -43,15 +51,44 @@ enum Cmd {
     },
     Eval {
         rule: String,
-        inputs: Option<String>,
+        inputs: Inputs,
     },
 }
 
+struct Inputs(Option<String>);
+
+impl AargvarkTrait for Inputs {
+    fn build_help_pattern(_state: &mut HelpState) -> HelpPattern {
+        return HelpPattern(
+            vec![HelpPatternElement::Option(HelpPattern(vec![HelpPatternElement::Type("STRING".to_string())]))],
+        );
+    }
+
+    fn vark(state: &mut VarkState) -> R<Self> {
+        let inputs = match state.peek() {
+            PeekR::Ok(s) if s == "-" || !s.starts_with('-') => Some(s.to_string()),
+            _ => None,
+        };
+        if inputs.is_some() {
+            state.consume();
+        }
+        return state.r_ok(Inputs(inputs), None);
+    }
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
-    let text = std::fs::read_to_string(&cli.corpus).with_context(|| format!("reading {}", cli.corpus.display()))?;
+    let args = aargvark::vark::<Args>();
+    let corpus =
+        args
+            .corpus
+            .or_else(|| std::env::var_os("HOREI_CORPUS").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("laws/lean/.lake/build/corpus.json"));
+    if corpus.as_os_str().is_empty() {
+        bail!("a value is required for '--corpus <CORPUS>' but none was supplied");
+    }
+    let text = std::fs::read_to_string(&corpus).with_context(|| format!("reading {}", corpus.display()))?;
     let export = Export::from_json(&text).context("corpus.json does not match horei-api")?;
-    match cli.cmd {
+    match args.cmd {
         Cmd::CheckVectors => {
             let bad = check_vectors(&export);
             println!("{} vectors, {} mismatches", export.vectors.len(), bad.len());
@@ -83,7 +120,7 @@ fn main() -> Result<()> {
             let form = interp.form(&rule)?;
             println!("{}", serde_json::to_string_pretty(&form)?);
         },
-        Cmd::Eval { rule, inputs } => {
+        Cmd::Eval { rule, inputs: Inputs(inputs) } => {
             let interp = Interpreter::new(&export);
             let inputs: BTreeMap<String, Value> = match inputs {
                 None => BTreeMap::new(),

@@ -14,7 +14,7 @@ horei-api = { path = "../../laws/crates/api" }
 horei-eval = { path = "../../laws/crates/eval" }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-clap = { version = "4", features = ["derive", "env"] }
+aargvark = "0.13"
 serde = { workspace = true, features = ["derive"] }
 
 [lints]
