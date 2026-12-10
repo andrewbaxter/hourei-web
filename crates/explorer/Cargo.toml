@@ -21,3 +21,6 @@ web-sys = { version = "0.3", features = [
   "Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlSelectElement", "HtmlTextAreaElement",
   "Node", "Text", "Event", "EventTarget", "Location", "Navigator", "Response", "Storage", "DomTokenList", "ScrollIntoViewOptions", "console", "KeyboardEvent", "NodeList",
 ] }
+
+[lints]
+workspace = true

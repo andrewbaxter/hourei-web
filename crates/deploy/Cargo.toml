@@ -13,7 +13,7 @@ path = "src/main.rs"
 adastra = { version = "0.1.4", features = ["app", "gcs"] }
 exterra-adastra = "0.1.4"
 anyhow = { workspace = true }
-clap = { version = "4", features = ["derive", "env"] }
+aargvark = "0.13"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
@@ -22,3 +22,6 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 
 [build-dependencies]
 exterra-adastra = "0.1.4"
+
+[lints]
+workspace = true

@@ -8,11 +8,12 @@ on:
 permissions:
   contents: read
 
-# CI only runs horei-deploy, an adastra graph that does everything: it
-# instantiates default.nix, builds the checks and the image when they changed
-# (checks first, so failing tests stop the deploy), pushes the image, and
-# creates or updates the Cloud Run service and the domain. Pull requests get
-# its diff against the sanitized production state, which builds nothing.
+# Besides the lint job, CI only runs horei-deploy, an adastra graph that does
+# everything: it instantiates default.nix, builds the checks and the image
+# when they changed (checks first, so failing tests stop the deploy), pushes
+# the image, and creates or updates the Cloud Run service and the domain.
+# Pull requests get its diff against the sanitized production state, which
+# builds nothing.
 #
 # Caching: Magic Nix Cache serves the GitHub Actions cache as a nix
 # substituter. Every store path a run builds (cargo dependencies, the
@@ -41,6 +42,22 @@ env:
   HOREI_DNS_PROJECT: global-513313
 
 jobs:
+  # Formatting and lint (nix/lint.sh, also the pre-commit hook): fails if
+  # anything is unformatted or rust-ai-lint finds a problem.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: cachix/install-nix-action@v31
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
+        with:
+          use-gha-cache: true
+          use-flakehub: false
+      - run: nix-build -A lint -o lint
+      - run: lint/bin/lint --check
+
   # Fork PRs get no OIDC token, so they are skipped.
   diff:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -80,6 +97,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
   deploy:
+    needs: lint
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency: deploy-production

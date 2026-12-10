@@ -1,0 +1,7 @@
+#!/bin/sh
+# Formats and lints what is being committed: see nix/lint.sh. Enabled by
+# entering nix-shell (core.hooksPath = .githooks).
+set -e
+root=$(git rev-parse --show-toplevel)
+lint=$(nix-build --no-out-link -A lint "$root")
+exec "$lint/bin/lint"
