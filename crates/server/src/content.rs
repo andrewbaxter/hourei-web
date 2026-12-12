@@ -91,7 +91,7 @@ impl Content {
                         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
                         e.write_all(&bytes).expect("writing to memory");
                         return e.finish().expect("writing to memory");
-                    });
+                    }).filter(|g| g.len() < bytes.len() / 10 * 9);
                     let etag = crate::http::etag_of(&bytes);
                     return (path, File {
                         bytes: bytes,

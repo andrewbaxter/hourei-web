@@ -18,9 +18,12 @@ use {
         },
         responses::{
             Body,
+            RangeError,
             body_empty,
             body_full,
             body_json,
+            parse_ranges,
+            response_416,
         },
     },
     std::{
@@ -106,6 +109,15 @@ impl ContentFiles {
             let Some(f) = v.files.get(file) else {
                 return status(StatusCode::NOT_FOUND);
             };
+            let identity = || {
+                return Response::builder()
+                    .header(header::CACHE_CONTROL, IMMUTABLE)
+                    .header(header::ETAG, &f.etag)
+                    .header(header::CONTENT_TYPE, content_type(Path::new(file)));
+            };
+            if let Some(r) = ranged(method, headers, &f.bytes, identity) {
+                return r;
+            }
             let gzip = f.gzip.as_ref().filter(|_| {
                 return accepted_encodings(headers).iter().any(|(_, enc)| *enc == "gzip");
             });
@@ -117,6 +129,7 @@ impl ContentFiles {
             let mut r =
                 Response::builder()
                     .header(header::CACHE_CONTROL, IMMUTABLE)
+                    .header(header::ACCEPT_RANGES, "bytes")
                     .header(header::ETAG, &etag)
                     .header(header::VARY, "Accept-Encoding")
                     .header(header::CONTENT_TYPE, content_type(Path::new(file)));
@@ -138,16 +151,26 @@ impl ContentFiles {
             }).unwrap();
         }
         return match self.0.store.get(&content_key(id, file)).await.map(|got| got.map(|(b, _)| b)) {
-            Ok(Some(bytes)) => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CACHE_CONTROL, IMMUTABLE)
-                .header(header::CONTENT_TYPE, content_type(Path::new(file)))
-                .body(if method == http::Method::HEAD {
-                    body_empty()
-                } else {
-                    body_full(bytes)
-                })
-                .unwrap(),
+            Ok(Some(bytes)) => {
+                let identity = || {
+                    return Response::builder()
+                        .header(header::CACHE_CONTROL, IMMUTABLE)
+                        .header(header::CONTENT_TYPE, content_type(Path::new(file)));
+                };
+                if let Some(r) = ranged(method, headers, &bytes, identity) {
+                    return r;
+                }
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CACHE_CONTROL, IMMUTABLE)
+                    .header(header::CONTENT_TYPE, content_type(Path::new(file)))
+                    .body(if method == http::Method::HEAD {
+                        body_empty()
+                    } else {
+                        body_full(bytes)
+                    })
+                    .unwrap()
+            },
             Ok(None) => status(StatusCode::NOT_FOUND),
             Err(e) => {
                 let why = format!("reading content {id}/{file}: {e:#}");
@@ -264,6 +287,35 @@ impl Handler<Body> for Mcp {
             .body(body_json(body))
             .unwrap()
     }
+}
+
+fn ranged(
+    method: &http::Method,
+    headers: &http::HeaderMap,
+    bytes: &[u8],
+    builder: impl FnOnce() -> http::response::Builder,
+) -> Option<Response<Body>> {
+    let spec = headers.get(header::RANGE)?.to_str().ok()?;
+    let total = bytes.len() as u64;
+    let (start, end) = match parse_ranges(spec, total) {
+        Ok(rs) if rs.len() == 1 => rs[0],
+        Ok(_) | Err(RangeError::Invalid(_)) => return None,
+        Err(RangeError::Unsatisfiable) => return Some(response_416(total)),
+    };
+    let part = &bytes[start as usize .. end as usize];
+    return Some(
+        builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", end - 1))
+            .header(header::CONTENT_LENGTH, part.len())
+            .body(if *method == http::Method::HEAD {
+                body_empty()
+            } else {
+                body_full(part.to_vec())
+            })
+            .unwrap(),
+    );
 }
 
 pub struct Static {

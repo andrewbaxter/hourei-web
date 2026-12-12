@@ -41,6 +41,7 @@ mod result_tests {
         assert_eq!(value_text(&Value::Unknown), "unknown");
     }
 }
+mod search;
 
 use {
     crate::js::{
@@ -127,6 +128,7 @@ fn build(export: Export, index: Json, dir: String) -> Data {
         view: None,
         amended: BTreeSet::new(),
         added: BTreeSet::new(),
+        search: RefCell::new(None),
     };
 }
 
@@ -187,6 +189,7 @@ struct Data {
     export: Export,
     index: Json,
     laws: RefCell<BTreeMap<String, Rc<Json>>>,
+    search: RefCell<Option<Rc<search::Index>>>,
     short_names: BTreeMap<String, Vec<String>>,
     terms: Vec<(String, String)>,
     used_by: BTreeMap<String, Vec<String>>,
@@ -817,6 +820,7 @@ async fn route() {
         }),
         None => (full.clone(), Choice::default()),
     };
+    let q = full.split_once('?').and_then(|(_, qs)| search::param(qs, "q")).unwrap_or_default();
     QUERY.with(|q| *q.borrow_mut() = choice.query());
     let shown = 'resolve: {
         let export: &Export = &root.export;
@@ -1775,11 +1779,54 @@ async fn route() {
         },
         _ => note(&t("notFound")),
     };
+    let b = input_search(InputSearchArgs {
+        placeholder: t("search"),
+        value: q.to_string(),
+        clear_label: t("searchClear"),
+    });
+    let input = b.input.clone();
+    js::on(&b.input, "input", move |_| {
+        let q = js::input_value(&input);
+        let Some(state) = search::current() else {
+            return
+        };
+        if q.trim().is_empty() {
+            search::end();
+            return;
+        }
+        let searching =
+            js::window()
+                .location()
+                .hash()
+                .unwrap_or_default()
+                .split_once('?')
+                .and_then(|(_, qs)| search::param(qs, "q"))
+                .is_some();
+        js::set_hash_quietly(&search::hash_of(&state.path, &q), !searching);
+        if !searching {
+            state.pushed.set(true);
+        }
+        wasm_bindgen_futures::spawn_local(search::show(q));
+    });
+    js::on(&b.clear, "click", |_| search::end());
+    js::on(&b.input, "keydown", |ev| {
+        if let Some(k) = ev.dyn_ref::<web_sys::KeyboardEvent>() {
+            if k.key() == "Escape" {
+                search::end();
+            }
+        }
+    });
+    let (search_box, search_input) = (b.root, b.input);
+    let slot = stack(vec![]);
+    if q.trim().is_empty() {
+        slot.append_child(&body).unwrap();
+    }
     let page = page_main(PageMainArgs {
         crumbs: crumbs,
+        search: search_box,
         status: status,
         bar: bar,
-        body: body,
+        body: slot.clone(),
         footer: t("footer"),
         footer_link_text: "GitHub".into(),
         footer_link_href: "https://github.com/andrewbaxter/hourei".into(),
@@ -1788,6 +1835,20 @@ async fn route() {
     doc_body.set_inner_html("");
     doc_body.append_child(&page).unwrap();
     js::window().scroll_to_with_x_and_y(0.0, 0.0);
+    let state = Rc::new(search::PageState {
+        path: path.clone(),
+        slot: slot,
+        page: body,
+        input: search_input,
+        pushed: Cell::new(false),
+    });
+    search::PAGE.with(|p| *p.borrow_mut() = Some(state.clone()));
+    if !q.trim().is_empty() {
+        js::focus_end(&state.input);
+        wasm_bindgen_futures::spawn_local(search::show(q.clone()));
+    } else if search::FOCUS.with(|f| f.replace(false)) {
+        js::focus_end(&state.input);
+    }
     if let Some(target) =
         hash.rsplit('/').next().filter(|_| parts.first().map(String::as_str) == Some("law") && parts.len() >= 3) {
         let _ = target;
@@ -1877,6 +1938,20 @@ pub fn start() {
                 );
             }
             CONTENT.with(|c| *c.borrow_mut() = Some((id, status)));
+            wasm_bindgen_futures::spawn_local(async {
+                let keep = search::cache_name();
+                let Ok(storage) = js::window().caches() else {
+                    return;
+                };
+                let Ok(names) = wasm_bindgen_futures::JsFuture::from(storage.keys()).await else {
+                    return;
+                };
+                for name in js_sys::Array::from(&names).iter().filter_map(|n| n.as_string()) {
+                    if name.starts_with("horei-search-") && name != keep {
+                        let _ = wasm_bindgen_futures::JsFuture::from(storage.delete(&name)).await;
+                    }
+                }
+            });
             let index_text = js::fetch_text(&content_url("index.json")).await?;
             let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
             let index: Json = serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -2369,6 +2444,90 @@ fn t(key: &str) -> String {
                 "Some statutes could not be loaded, so the assistant cannot search them"
             } else {
                 "一部の法令を読み込めなかったため、アシスタントはそれらを検索できません"
+            }
+        },
+        "search" => {
+            if en {
+                "Search"
+            } else {
+                "検索"
+            }
+        },
+        "searchClear" => {
+            if en {
+                "Clear the search"
+            } else {
+                "検索をやめる"
+            }
+        },
+        "searchNames" => {
+            if en {
+                "Names"
+            } else {
+                "名前"
+            }
+        },
+        "searchText" => {
+            if en {
+                "Text"
+            } else {
+                "本文"
+            }
+        },
+        "searchMore" => {
+            if en {
+                "More"
+            } else {
+                "さらに表示"
+            }
+        },
+        "searchNone" => {
+            if en {
+                "No matches."
+            } else {
+                "該当なし。"
+            }
+        },
+        "searchTooShort" => {
+            if en {
+                "Text is searched for two characters or more."
+            } else {
+                "本文は2文字以上で検索します。"
+            }
+        },
+        "searchIn" => {
+            if en {
+                "Searching in"
+            } else {
+                "検索範囲"
+            }
+        },
+        "searchAll" => {
+            if en {
+                "search all laws"
+            } else {
+                "すべての法令を検索"
+            }
+        },
+        "searchUnavailable" => {
+            if en {
+                "Search is not available for this content"
+            } else {
+                "このコンテンツでは検索を利用できません"
+            }
+        },
+        "searchLaw" => {
+            if en {
+                "law"
+            } else {
+                "法令"
+            }
+        },
+        "searchDecl" => {
+            if en {
+                "declaration"
+            } else {
+                "定義"
             }
         },
         "notFound" => {

@@ -13,6 +13,7 @@ path = "src/main.rs"
 horei-api = { path = "../../laws/crates/api" }
 horei-eval = { path = "../../laws/crates/eval" }
 horei-site = { path = "../../laws/crates/site" }
+horei-search = { path = "../../laws/crates/search" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

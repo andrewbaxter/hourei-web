@@ -1,3 +1,106 @@
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files() -> BTreeMap<String, Vec<u8>> {
+        let law = json!({
+            "law_id": "L1",
+            "title": "銀行法",
+            "law_num": "",
+            "revision_id": "r",
+            "root": {
+                "tag": "LawBody",
+                "title": "銀行法",
+                "children":[{
+                    "tag": "Article",
+                    "path": "1",
+                    "title": "第一条",
+                    "caption": "（目的）",
+                    "children":[{
+                        "tag": "Paragraph",
+                        "path": "1/1",
+                        "text": "この法律は、銀行の業務の公共性にかんがみ、信用を維持する。"
+                    }]
+                }, {
+                    "tag": "Article",
+                    "path": "2",
+                    "title": "第二条",
+                    "caption": "（定義等）",
+                    "children":[{
+                        "tag": "Paragraph",
+                        "path": "2/1",
+                        "text": "この法律において「銀行」とは、内閣総理大臣の免許を受けた者をいう。"
+                    }]
+                },]
+            }
+        });
+        let export = Export::default();
+        let ix = horei_search::write::build(std::slice::from_ref(&law), &export);
+        let mut files = BTreeMap::new();
+        files.insert("index.json".to_string(), b"{}".to_vec());
+        files.insert("law/L1.json".to_string(), serde_json::to_vec(&law).unwrap());
+        files.insert(horei_search::ROOT.to_string(), serde_json::to_vec(&ix.root).unwrap());
+        files.insert(horei_search::POSTINGS.to_string(), ix.postings);
+        files.insert(horei_search::DOCS.to_string(), ix.docs);
+        return files;
+    }
+
+    fn search(s: &Service, args: Json) -> Json {
+        let r = s.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "search",
+                "arguments": args
+            }
+        })).unwrap();
+        return r["result"]["structuredContent"].clone();
+    }
+
+    #[test]
+    fn search_uses_the_index_within_a_scope() {
+        let s = Service::state(Export::default(), &files(), "").unwrap();
+        let hits = search(&s, json!({
+            "query": "第2条"
+        }));
+        assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+        assert_eq!(hits[0]["path"], "2");
+        assert_eq!(hits[0]["match"], "name");
+        let hits = search(&s, json!({
+            "query": "この法律"
+        }));
+        assert_eq!(hits.as_array().unwrap().len(), 2, "{hits}");
+        let hits = search(&s, json!({
+            "query": "この法律",
+            "law_id": "L1",
+            "path": "2"
+        }));
+        assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
+        assert_eq!(hits[0]["path"], "2/1");
+        assert_eq!(hits[0]["context"], "銀行法 › 第二条　（定義等）");
+        let mut f = files();
+        f.retain(|k, _| !k.starts_with("search/"));
+        let s = Service::state(Export::default(), &f, "").unwrap();
+        assert_eq!(search(&s, json!({
+            "query": "免許"
+        })).as_array().unwrap().len(), 1);
+        let r = s.handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "search",
+                "arguments": {
+                    "query": "免許",
+                    "law_id": "L1"
+                }
+            }
+        })).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+    }
+}
+
 use {
     anyhow::{
         Context,
@@ -37,11 +140,18 @@ fn err(code: i64, message: impl ToString) -> Json {
     })
 }
 
+struct SearchIndex {
+    docs: Vec<u8>,
+    postings: Vec<u8>,
+    root: horei_search::Root,
+}
+
 pub struct Service {
     export: Export,
     pub full: Export,
     index: Json,
     laws: BTreeMap<String, Json>,
+    search: Option<SearchIndex>,
     used_by: BTreeMap<String, Vec<String>>,
     pub views: BTreeMap<String, Service>,
 }
@@ -98,13 +208,21 @@ impl Service {
                     }),
                 }, Tool {
                     name: "search",
-                    description: "Search statute text (titles, captions, sentences) and declarations (names, terms, translations, docstrings). Returns provisions with their citation paths and declarations with their names.",
+                    description: "Search statute text and declarations for a substring: names first (law titles, chapter and article headings, declaration names, terms and translations), then text (statute sentences, declaration docstrings), each in document order. Kanji and Arabic numerals match alike (第五十二条の六十一の五 = 第52条の61の5); case, width and spaces are ignored. Give law_id, and optionally a path, to search only that law or element. Returns provisions with their citation paths and declarations with their names.",
                     input_schema: json!({
                         "type": "object",
                         "required":["query"],
                         "properties": {
                             "query": {
                                 "type": "string"
+                            },
+                            "law_id": {
+                                "type": "string",
+                                "description": "Search only this law"
+                            },
+                            "path": {
+                                "type": "string",
+                                "description": "With law_id: search only this element (citation path) and what it contains"
                             },
                             "limit": {
                                 "type": "integer",
@@ -294,13 +412,97 @@ impl Service {
                                 .collect::<Vec<_>>()
                         ),
                     ),
-                    "search" => Ok('search: {
+                    "search" => 'search: {
                         let query: &str = args.get("query").and_then(|q| q.as_str()).unwrap_or("");
+                        let law_id = args.get("law_id").and_then(|q| q.as_str());
+                        let path = args.get("path").and_then(|q| q.as_str());
                         let limit: usize = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
+                        if let Some(ix) = &state.search {
+                            use horei_search::query::{
+                                InMemory,
+                                Pages,
+                                Search,
+                                snippet,
+                            };
+
+                            let root = &ix.root;
+                            let scope = match (law_id, path) {
+                                (None, _) => (0, root.count),
+                                (Some(l), p) => {
+                                    let Some(span) = root.law(l) else {
+                                        break 'search Err(format!("unknown law {l}; list_laws gives the laws"));
+                                    };
+                                    match p.filter(|p| !p.is_empty()) {
+                                        None => (span.first, span.end),
+                                        Some(p) => {
+                                            let Some(tree) = state.laws.get(l) else {
+                                                break 'search Err(format!("law {l} has no statute text"));
+                                            };
+                                            let Some(r) =
+                                                horei_search::tree::range(&tree["root"], span.first, p) else {
+                                                    break 'search Err(format!("no element {p} in law {l}"));
+                                                };
+                                            r
+                                        },
+                                    }
+                                },
+                            };
+                            let mem = InMemory {
+                                root: root,
+                                postings: &ix.postings,
+                                docs: &ix.docs,
+                            };
+                            let mut pages = Pages::default();
+                            let mut hits = Vec::new();
+                            for (
+                                kind,
+                                what,
+                            ) in [(horei_search::Kind::Names, "name"), (horei_search::Kind::Text, "text")] {
+                                let want = limit.saturating_sub(hits.len());
+                                if want == 0 {
+                                    break;
+                                }
+                                let mut s = Search::new(root, kind, query, scope, want);
+                                if let Err(e) = s.run(root, &mut pages, |p, i| mem.fetch(p, i)) {
+                                    break 'search Err(e);
+                                }
+                                for h in s.hits {
+                                    let (pre, m, post) = snippet(&h.field, h.mark, 40, 80);
+                                    let d = h.doc;
+                                    let mut hit = json!({
+                                        "kind": match d.kind {
+                                            horei_search:: DocKind:: Law => "law",
+                                            horei_search:: DocKind:: Element => "provision",
+                                            horei_search:: DocKind:: Decl => "declaration",
+                                        },
+                                        "match": what,
+                                        "label": d.label,
+                                        "context": d.context.join(" › "),
+                                        "snippet": format !("{pre}{m}{post}"),
+                                    });
+                                    if !d.law_id.is_empty() {
+                                        hit["law_id"] = json!(d.law_id);
+                                    }
+                                    if !d.path.is_empty() {
+                                        hit["path"] = json!(d.path);
+                                    }
+                                    if !d.decl.is_empty() {
+                                        hit["name"] = json!(d.decl);
+                                    }
+                                    hits.push(hit);
+                                }
+                            }
+                            break 'search Ok(json!(hits));
+                        }
+                        if law_id.is_some() {
+                            break 'search Err(
+                                "this content version has no search index, so search cannot be limited to a law; search without law_id".to_string(),
+                            );
+                        }
                         let q = query.trim();
                         let mut hits = Vec::new();
                         if q.is_empty() {
-                            break 'search json!(hits);
+                            break 'search Ok(json!(hits));
                         }
                         let ql = q.to_lowercase();
                         for d in &state.export.decls {
@@ -359,8 +561,8 @@ impl Service {
                             walk(&l["root"], id, &ql, &mut hits, limit);
                         }
                         hits.truncate(limit);
-                        break 'search json!(hits);
-                    }),
+                        break 'search Ok(json!(hits));
+                    },
                     "get_provision" => 'get_provision: {
                         let law_id: &str = args.get("law_id").and_then(|q| q.as_str()).unwrap_or("");
                         let path: &str = args.get("path").and_then(|q| q.as_str()).unwrap_or("");
@@ -540,6 +742,27 @@ impl Service {
                     .to_string();
             laws.insert(id, v);
         }
+        let search = match files.get(&format!("{prefix}{}", horei_search::ROOT)) {
+            None => None,
+            Some(root) => {
+                let file = |name: &str| {
+                    return files
+                        .get(&format!("{prefix}{name}"))
+                        .cloned()
+                        .with_context(|| format!("{prefix}{name} is missing"));
+                };
+                let root =
+                    std::str::from_utf8(root)
+                        .map_err(|e| e.to_string())
+                        .and_then(horei_search::Root::from_json)
+                        .map_err(|e| anyhow::anyhow!("{prefix}{}: {e}", horei_search::ROOT))?;
+                Some(SearchIndex {
+                    root: root,
+                    postings: file(horei_search::POSTINGS)?,
+                    docs: file(horei_search::DOCS)?,
+                })
+            },
+        };
         let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for d in &export.decls {
             for dep in &d.deps {
@@ -550,6 +773,7 @@ impl Service {
             export: export,
             index: index,
             laws: laws,
+            search: search,
             used_by: used_by,
             views: BTreeMap::new(),
             full: Export::default(),

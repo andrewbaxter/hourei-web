@@ -140,6 +140,17 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
         );
     let r = files.respond(&Method::GET, &view, &HeaderMap::new()).await;
     assert_eq!(r.status(), StatusCode::OK, "{view}");
+    let mut ranged = accept.clone();
+    ranged.insert(header::RANGE, HeaderValue::from_static("bytes=1-4"));
+    let r = files.respond(&Method::GET, &format!("/{}/padding.json", m2.id), &ranged).await;
+    assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(r.headers().get(header::CONTENT_ENCODING).is_none());
+    let total = std::fs::metadata(v2.join("padding.json")).unwrap().len();
+    assert_eq!(r.headers()[header::CONTENT_RANGE], format!("bytes 1-4/{total}").as_str());
+    assert_eq!(body(r).await, b"0,0,");
+    ranged.insert(header::RANGE, HeaderValue::from_static("bytes=999999-"));
+    let r = files.respond(&Method::GET, &format!("/{}/padding.json", m2.id), &ranged).await;
+    assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     let r = files.respond(&Method::GET, "/latest.json", &HeaderMap::new()).await;
     assert_eq!(r.headers()[header::CACHE_CONTROL], "no-cache");
     let status: serde_json::Value = serde_json::from_slice(&body(r).await).unwrap();

@@ -49,6 +49,51 @@ pub fn error_text(e: &JsValue) -> String {
     format!("{e:?}")
 }
 
+pub async fn fetch_range(
+    url: &str,
+    start: u64,
+    end: u64,
+    cache: Option<&web_sys::Cache>,
+) -> Result<Vec<u8>, JsValue> {
+    let key = format!("{url}?bytes={start}-{end}");
+    if let Some(c) = cache {
+        if let Ok(hit) = wasm_bindgen_futures::JsFuture::from(c.match_with_str(&key)).await {
+            if let Ok(resp) = hit.dyn_into::<web_sys::Response>() {
+                if let Ok(bytes) = response_bytes(&resp).await {
+                    return Ok(bytes);
+                }
+            }
+        }
+    }
+    let headers = web_sys::Headers::new()?;
+    headers.set("Range", &format!("bytes={start}-{}", end.saturating_sub(1)))?;
+    let init = web_sys::RequestInit::new();
+    init.set_headers_headers(&headers);
+    let req = web_sys::Request::new_with_str_and_init(url, &init)?;
+    let resp: web_sys::Response =
+        wasm_bindgen_futures::JsFuture::from(window().fetch_with_request(&req)).await?.dyn_into()?;
+    let mut bytes = match resp.status() {
+        206 => response_bytes(&resp).await?,
+        200 => {
+            let all = response_bytes(&resp).await?;
+            all
+                .get(start as usize .. end as usize)
+                .ok_or_else(|| JsValue::from_str(&format!("{url} is shorter than {end} bytes")))?
+                .to_vec()
+        },
+        s => return Err(JsValue::from_str(&format!("{s} {url}"))),
+    };
+    if bytes.len() as u64 != end - start {
+        return Err(JsValue::from_str(&format!("{url}: asked for {} bytes, got {}", end - start, bytes.len())));
+    }
+    if let Some(c) = cache {
+        if let Ok(r) = web_sys::Response::new_with_opt_u8_array(Some(&mut bytes)) {
+            let _ = wasm_bindgen_futures::JsFuture::from(c.put_with_str(&key, &r)).await;
+        }
+    }
+    return Ok(bytes);
+}
+
 pub async fn fetch_text(url: &str) -> Result<String, JsValue> {
     let resp = wasm_bindgen_futures::JsFuture::from(window().fetch_with_str(url)).await?;
     let resp: web_sys::Response = resp.dyn_into()?;
@@ -57,6 +102,14 @@ pub async fn fetch_text(url: &str) -> Result<String, JsValue> {
     }
     let text = wasm_bindgen_futures::JsFuture::from(resp.text()?).await?;
     return Ok(text.as_string().unwrap_or_default());
+}
+
+pub fn focus_end(el: &El) {
+    if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+        let _ = i.focus();
+        let n = i.value().chars().count() as u32;
+        let _ = i.set_selection_range(n, n);
+    }
 }
 
 pub fn input_value(el: &El) -> String {
@@ -111,6 +164,11 @@ pub fn on(target: &El, event: &str, f: impl FnMut(web_sys::Event) + 'static) {
     PAGE_CLOSURES.with(|v| v.borrow_mut().push(c));
 }
 
+async fn response_bytes(resp: &web_sys::Response) -> Result<Vec<u8>, JsValue> {
+    let buf = wasm_bindgen_futures::JsFuture::from(resp.array_buffer()?).await?;
+    return Ok(js_sys::Uint8Array::new(&buf).to_vec());
+}
+
 pub fn session_get(key: &str) -> Option<String> {
     return window().session_storage().ok().flatten().and_then(|s| s.get_item(key).ok().flatten());
 }
@@ -120,6 +178,18 @@ pub fn set_class(el: &El, class: &str, on: bool) {
         el.class_list().add_1(class)
     } else {
         el.class_list().remove_1(class)
+    };
+}
+
+pub fn set_hash_quietly(hash: &str, push: bool) {
+    let Ok(history) = window().history() else {
+        return;
+    };
+    let url = format!("{}{hash}", window().location().href().unwrap_or_default().split('#').next().unwrap_or(""));
+    let _ = if push {
+        history.push_state_with_url(&JsValue::NULL, "", Some(&url))
+    } else {
+        history.replace_state_with_url(&JsValue::NULL, "", Some(&url))
     };
 }
 
