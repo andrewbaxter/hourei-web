@@ -1356,8 +1356,11 @@ async fn route() {
                                             status: status.clone(),
                                             count: own.len() as f64,
                                             path: p.clone(),
-                                            label_lean: t("lean"),
-                                            label_unencoded: t("none"),
+                                            label: match status.as_str() {
+                                                "cited" => format!("{}: {} ({})", t("lean"), t("cited"), own.len()),
+                                                "covered" | "partial" => format!("{}: {}", t("lean"), t(&status)),
+                                                _ => t("none"),
+                                            },
                                         }).root;
                                         let filled = Rc::new(RefCell::new(false));
                                         let (d2, panel2, decls2, p2) =

@@ -55,7 +55,66 @@ let
       } ]|' \
         ${./Cargo.toml} > $out/Cargo.toml
       ${lib.concatMapStrings (c: "cp -r ${./crates + "/${c}"} $out/crates/${c}\n") crates}
+      ${lib.optionalString (lib.elem "explorer" crates) ''
+        mkdir -p $out/site
+        cp ${./site/icons.json} $out/site/icons.json
+      ''}
     '';
+
+  # The icon font: Material Symbols Outlined (Apache-2.0) from Google's
+  # repository, pinned, cut down to the icons site/icons.json names (the
+  # explorer's build.rs turns the same file into site/icons.js, so the code
+  # and the font cannot disagree). Every name must have the codepoint
+  # upstream gives it; the weight, grade and optical size are fixed at
+  # their defaults, keeping only the fill axis.
+  iconFont =
+    let
+      rev = "10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7";
+      base = "https://raw.githubusercontent.com/google/material-design-icons/${rev}";
+      variable = "${base}/variablefont/MaterialSymbolsOutlined%5BFILL%2CGRAD%2Copsz%2Cwght%5D";
+      font = pkgs.fetchurl {
+        name = "material-symbols-outlined.woff2";
+        url = "${variable}.woff2";
+        sha256 = "1vy6pp6sl4sabgm5bdwga5vnjcrd3h4s3lgiihjv15k3l09qbq1s";
+      };
+      codepoints = pkgs.fetchurl {
+        name = "material-symbols-outlined.codepoints";
+        url = "${variable}.codepoints";
+        sha256 = "1pkg02v7qli9kyx3y4kzb9mqhxb071fy9b05rybg8qqvbag4sh57";
+      };
+      license = pkgs.fetchurl {
+        name = "material-symbols-LICENSE";
+        url = "${base}/LICENSE";
+        sha256 = "1gfqk429ns1aw40spi0bdwbpssmyznnzrakc56paf2aizrzy3laq";
+      };
+      icons = builtins.fromJSON (builtins.readFile ./site/icons.json);
+    in
+    pkgs.runCommand "horei-icon-font"
+      {
+        nativeBuildInputs = [
+          (pkgs.python3.withPackages (p: [
+            p.fonttools
+            p.brotli
+          ]))
+        ];
+      }
+      ''
+        ${lib.concatStrings (
+          lib.mapAttrsToList (name: cp: ''
+            grep -qx '${name} ${cp}' ${codepoints} || {
+              echo "site/icons.json: ${name} is not U+${cp} in Material Symbols ($(grep "^${name} " ${codepoints} || echo 'no such icon'))" >&2
+              exit 1
+            }
+          '') icons
+        )}
+        mkdir $out
+        fonttools varLib.instancer ${font} wght=400 GRAD=0 opsz=24 -o instanced.ttf
+        pyftsubset instanced.ttf \
+          --unicodes=${lib.concatMapStringsSep "," (cp: "U+${cp}") (lib.attrValues icons)} \
+          --layout-features= --no-hinting --desubroutinize \
+          --flavor=woff2 --output-file=$out/icons.woff2
+        cp ${license} $out/icons-LICENSE.txt
+      '';
 
   nativeSrc = stageCrates "native" [
     "cli"
@@ -174,6 +233,7 @@ let
       ''
         mkdir assets
         cp ${./site}/index_test.html ${./site}/style.js ${./site}/style_test.js ${./site}/style_export.d.ts ${./site}/ai.js assets/
+        cp ${./site}/icons.js ${iconFont}/icons.woff2 ${iconFont}/icons-LICENSE.txt assets/
         cp -r ${horeiWasm}/pkg assets/pkg
         chmod -R u+w assets
         H=$(cd assets && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
@@ -182,6 +242,7 @@ let
         cp ${./site}/index.html $out/index.html
         chmod u+w $out/index.html
         substituteInPlace $out/index.html \
+          --replace-fail 'src="icons.js"' "src=\"_/$H/icons.js\"" \
           --replace-fail 'src="style.js"' "src=\"_/$H/style.js\"" \
           --replace-fail 'src="ai.js"' "src=\"_/$H/ai.js\"" \
           --replace-fail '"./pkg/' "\"./_/$H/pkg/"
@@ -280,6 +341,7 @@ in
     providers
     image
     lint
+    iconFont
     ;
   default = horei;
   horei-wasm = horeiWasm;

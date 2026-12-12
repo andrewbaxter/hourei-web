@@ -1,5 +1,5 @@
 {
-  "files": { "includes": ["site/**", "!site/style_export.d.ts"] },
+  "files": { "includes": ["site/**", "!site/style_export.d.ts", "!site/icons.js"] },
   "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
   "javascript": { "formatter": { "quoteStyle": "double" } }
 }

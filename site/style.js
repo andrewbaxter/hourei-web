@@ -133,6 +133,56 @@
   /** @type {Presentation} */
   const presentation = /** @type {any} */ ({});
 
+  // ---- icons ---------------------------------------------------------------
+
+  // Material Symbols, cut down to the glyphs site/icons.json names (icons.js,
+  // generated from the same file, gives their codepoints). The font sits next
+  // to this script, so it is found wherever the site puts its assets.
+  const iconFont = new FontFace(
+    "horei-icons",
+    `url(${new URL("icons.woff2", /** @type {HTMLScriptElement} */ (document.currentScript).src)})`,
+    { display: "block" },
+  );
+  document.fonts.add(iconFont);
+  iconFont.load().catch(() => {});
+  const classIcon = ss(uniq("icon"), {
+    "": (s) => {
+      s.fontFamily = "horei-icons";
+      s.fontWeight = "normal";
+      s.fontStyle = "normal";
+      s.fontSize = "1.25em";
+      s.lineHeight = "1";
+      s.display = "inline-block";
+      s.verticalAlign = "-0.25em";
+      s.userSelect = "none";
+      s.fontVariationSettings = "'FILL' 0";
+    },
+  });
+  const classIconFilled = ss(uniq("icon_filled"), {
+    "": (s) => {
+      s.fontVariationSettings = "'FILL' 1";
+    },
+  });
+  /** @param {keyof typeof horeiIcons} name @param {boolean} [filled] */
+  const icon = (name, filled = false) =>
+    e(
+      "span",
+      { textContent: horeiIcons[name], "aria-hidden": "true" },
+      { styles_: [classIcon, ...(filled ? [classIconFilled] : [])] },
+    );
+  /**
+   * How a coverage status looks, by shape as well as colour: the circle fills as more of the
+   * statement is cited.
+   * @type {Record<string, [keyof typeof horeiIcons, boolean]>}
+   */
+  const statusIcon = {
+    cited: ["circle", true],
+    covered: ["arrow_circle_up", false],
+    partial: ["contrast", false],
+    none: ["radio_button_unchecked", false],
+  };
+  const statusIconOf = (status) => statusIcon[status] || statusIcon.none;
+
   // ---- page frame ----------------------------------------------------------
 
   presentation.pageMain = (args) => {
@@ -790,42 +840,40 @@
     root: e("a", { href: args.href, textContent: args.text }, { styles_: [classButton, classButtonPrimary] }),
   });
   // The per-element toggle that reveals the Lean behind a provision, or says there is none yet.
+  // The per-element marker in the gutter: its coverage as an icon, and the toggle that reveals the
+  // Lean behind the element. The label says both, for the tooltip and screen readers.
   presentation.inputProvisionButton = (args) => {
-    const label =
-      { cited: `${args.labelLean} ${args.count}`, covered: `${args.labelLean} ↑`, partial: `${args.labelLean} ↓` }[
-        args.status
-      ] || " ";
-    const color = { cited: varCCited, covered: varCCovered, partial: varCPartial }[args.status];
+    const [name, filled] = statusIconOf(args.status);
     const root = e(
       "button",
-      { type: "button", textContent: label, title: color ? args.path : `${args.labelUnencoded} ${args.path}` },
+      { type: "button", title: `${args.label} â ${args.path}`, "aria-label": args.label },
       {
         styles_: [
-          classButton,
-          ss(uniq("provision_button"), {
+          ss(uniq("provision_marker"), {
             "": (s) => {
-              s.fontSize = ".75rem";
-              s.padding = `0 ${pS}`;
+              s.background = "transparent";
+              s.border = "none";
+              s.padding = `0 ${pXS}`;
+              s.cursor = "pointer";
+              s.font = "inherit";
+              s.whiteSpace = "nowrap";
+            },
+            ":hover": (s) => {
+              s.filter = "brightness(0.8)";
+            },
+            " > .count": (s) => {
+              s.fontSize = ".7rem";
+              s.marginLeft = "1px";
             },
           }),
-          ...(color
-            ? []
-            : [
-                ss(uniq("provision_button_unencoded"), {
-                  "": (s) => {
-                    s.minWidth = "2.5rem";
-                    s.color = varCMuted;
-                    s.borderStyle = "dashed";
-                  },
-                }),
-              ]),
+        ],
+        children_: [
+          icon(name, filled),
+          args.count > 1 ? e("span", { className: "count", textContent: String(args.count) }) : null,
         ],
       },
     );
-    if (color) {
-      root.style.borderColor = color;
-      root.style.color = color;
-    }
+    root.style.color = args.status === "none" ? varCMuted : statusColor[args.status];
     return { root };
   };
 
@@ -858,29 +906,14 @@
       ),
     };
   };
-  presentation.leafStatusDot = (args) => ({
-    root: Object.assign(
-      e(
-        "span",
-        {},
-        {
-          styles_: [
-            ss(uniq("dot"), {
-              "": (s) => {
-                s.display = "inline-block";
-                s.width = ".6rem";
-                s.height = ".6rem";
-                s.borderRadius = "50%";
-                s.marginRight = pS;
-                s.verticalAlign = "middle";
-              },
-            }),
-          ],
-        },
-      ),
-      { style: `background:${statusColor[args.status] || varCNone}` },
-    ),
-  });
+  // A coverage status in a list (the table of contents): the gutter marker's icon, not a button.
+  presentation.leafStatusDot = (args) => {
+    const [name, filled] = statusIconOf(args.status);
+    const root = icon(name, filled);
+    root.style.color = args.status === "none" ? varCMuted : statusColor[args.status];
+    root.style.marginRight = pS;
+    return { root };
+  };
   presentation.contTable = (args) => ({
     root: e(
       "table",
