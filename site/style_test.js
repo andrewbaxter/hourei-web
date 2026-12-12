@@ -1,6 +1,6 @@
 /// <reference path="style_export.d.ts" />
 // Mock pages for reviewing the presentation layer without data, wasm or a
-// server: open index_test.html#<page>. Pages: #index #toc #article #decl #form
+// server: open index_test.html#<page>. Pages: #index #toc #article #concept #form
 // #mcp #ai #search #atoms. Each page is built from the same components the Rust
 // application uses, with sample content.
 document.addEventListener("DOMContentLoaded", () => {
@@ -93,7 +93,11 @@ document.addEventListener("DOMContentLoaded", () => {
         p.contInline({
           children: [
             txt(s.slice(0, 6)),
-            p.leafTermLink({ text: "電子決済等代行業者", href: "#decl", title: "«銀行法».«電子決済等代行業者»" }).root,
+            p.leafTermLink({ text: "電子決済等代行業者", href: "#concept", title: "«銀行法».«電子決済等代行業者»" })
+              .root,
+            txt("（"),
+            p.leafRefLink({ text: "第五十二条の六十一の三", href: "#article", title: "銀行法 52_61_3" }).root,
+            txt("）"),
             txt(s.slice(6)),
           ],
         }).root;
@@ -102,14 +106,14 @@ document.addEventListener("DOMContentLoaded", () => {
       panel.append(
         p.contDeclCard({
           header: [
-            link("«銀行法».«登録義務を満たす»", "#decl"),
+            link("«銀行法».«登録義務を満たす»", "#concept"),
             p.leafPill({ text: "def" }).root,
             p.leafPillLink({ text: "判定フォーム", href: "#form" }).root,
           ],
           body: p.leafCodeBlock({
             children: [
               txt('@[provision "52_61_2/1"]\ndef '),
-              link("«登録義務を満たす»", "#decl"),
+              link("«登録義務を満たす»", "#concept"),
               txt(
                 " (p : «者») : Prop :=\n  «電子決済等代行業» p.«営む行為» → p.«第五十二条の六十一の二の登録を受けている»",
               ),
@@ -117,8 +121,16 @@ document.addEventListener("DOMContentLoaded", () => {
           }).root,
         }).root,
       );
-      const el = (status, title, s, count, children = [], withPanel = false) =>
+      const pills = [
+        p.leafPillLink({ text: "一部をなす «登録義務»", href: "#concept" }).root,
+        p.leafPillLink({ text: "委任先 銀行法施行規則 34_64_2", href: "#concept" }).root,
+        p.leafPill({ text: "未定の入力" }).root,
+        p.leafPillLink({ text: "検証ケース 3", href: "#concept" }).root,
+      ];
+      const el = (status, title, s, count, children = [], withPanel = false, selected = false) =>
         p.contStatuteElement({
+          pills: withPanel ? pills : [],
+          selected,
           status,
           id: undefined,
           title,
@@ -138,6 +150,8 @@ document.addEventListener("DOMContentLoaded", () => {
         p.pageTitle({ title: "銀行法", subtitle: link("昭和五十六年法律第五十九号", "#toc") }).root,
         p.contStatuteElement({
           status: "partial",
+          pills: [],
+          selected: false,
           title: "第五十二条の六十一の二　（登録）",
           children: [
             el(
@@ -154,7 +168,7 @@ document.addEventListener("DOMContentLoaded", () => {
               "　　　　　　前項の登録を受けようとする者は、内閣府令で定めるところにより、申請書を提出しなければならない。",
               0,
               [
-                el("none", "一", "　　　　　　商号、名称又は氏名", 0),
+                el("none", "一", "　　　　　　商号、名称又は氏名", 0, [], false, true),
                 el("none", "二", "　　　　　　法人であるときは、その役員の氏名", 0),
               ],
             ),
@@ -170,23 +184,25 @@ document.addEventListener("DOMContentLoaded", () => {
         }).root,
       ]);
     },
-    decl: () =>
+    concept: () =>
       stack([
-        p.pageTitle({ title: "«銀行法».«登録拒否事由»" }).root,
-        p.contMetaGrid({
-          labels: ["条項", "用語", "種別", "モジュール"],
-          values: [
-            link("銀行法 52_61_5/1", "#article"),
-            p.leafTermCard({
-              term: "登録の拒否",
-              translation: "refusal of registration",
-              href: "#decl",
-              status: "defined",
-              statusLabel: "定義語",
-            }).root,
-            p.contInline({ children: [txt("def "), p.leafPill({ text: "function" }).root] }).root,
-            code("Law.L356AC0000000059.Art52_61:349"),
-          ],
+        p.pageTitle({
+          title: "登録の拒否",
+          subtitle: p.contInline({
+            children: [
+              code("«銀行法».«登録拒否事由»"),
+              txt(" "),
+              p.leafPill({ text: "function" }).root,
+              p.leafPill({ text: "法律" }).root,
+            ],
+          }).root,
+        }).root,
+        p.leafTermCard({
+          term: "登録の拒否",
+          translation: "refusal of registration",
+          href: "#concept",
+          status: "defined",
+          statusLabel: "定義語",
         }).root,
         p.contPar({
           children: [
@@ -196,6 +212,77 @@ document.addEventListener("DOMContentLoaded", () => {
           ],
         }).root,
         p.contPar({ children: [p.leafActionLink({ text: "この規定を判定する", href: "#form" }).root] }).root,
+        p.contSection({
+          title: "定める条項",
+          body: stack([
+            p.leafQuote({
+              cite: link("銀行法 52_61_5/1", "#article"),
+              text: "内閣総理大臣は、登録申請者が次の各号のいずれかに該当するときは、その登録を拒否しなければならない。",
+            }).root,
+            p.leafQuote({
+              cite: link("銀行法 52_61_5/1/1", "#article"),
+              text: "法人でない者",
+              note: p.contInline({ children: [txt("経由 "), code("«第一号該当»")] }).root,
+            }).root,
+          ]),
+        }).root,
+        p.contSection({
+          title: "委任先の定め",
+          body: p.contLinkList({
+            hrefs: ["#concept"],
+            texts: ["財産的基礎"],
+            notes: ["銀行法施行規則 34_64_6"],
+            pillTexts: ["一部"],
+            pillHrefs: [""],
+          }).root,
+        }).root,
+        p.contSection({
+          title: "使っている概念",
+          body: p.contLinkList({
+            hrefs: ["#", "#"],
+            texts: ["登録申請者", "役員"],
+            notes: ["銀行法 52_61_3/1", "銀行法 2/18"],
+            pillTexts: ["", ""],
+            pillHrefs: ["", ""],
+          }).root,
+        }).root,
+        p.contSection({
+          title: "この概念を使う概念 (3)",
+          body: stack([
+            p.contDetails({
+              summary: "銀行法 52_61_5 (2)",
+              open: true,
+              body: p.contLinkList({
+                hrefs: ["#", "#"],
+                texts: ["登録を拒否されない", "拒否の通知"],
+                notes: ["銀行法 52_61_5/1", "銀行法 52_61_5/2"],
+                pillTexts: ["", ""],
+                pillHrefs: ["", ""],
+              }).root,
+            }).root,
+            p.contDetails({
+              summary: "銀行法 52_61_17 (1)",
+              open: false,
+              body: p.contLinkList({
+                hrefs: ["#"],
+                texts: ["登録の取消し"],
+                notes: ["銀行法 52_61_17/1"],
+                pillTexts: [""],
+                pillHrefs: [""],
+              }).root,
+            }).root,
+          ]),
+        }).root,
+        p.contSection({
+          title: "検証ケース",
+          body: p.contPar({
+            children: [
+              code("#vector «登録拒否事由» (date 2026 4 1) {…} ↦ true"),
+              txt(" "),
+              p.leafPillLink({ text: "この規定を判定する", href: "#form" }).root,
+            ],
+          }).root,
+        }).root,
         p.contSection({
           title: "Lean ソース",
           body: p.leafCodeBlock({
@@ -208,27 +295,7 @@ document.addEventListener("DOMContentLoaded", () => {
             ],
           }).root,
         }).root,
-        p.contSection({
-          title: "依存グラフ",
-          body: p.leafDepGraph({
-            depLabels: ["«第一号該当»", "«第二号該当»", "«第三号該当»", "«登録申請者»"],
-            depHrefs: ["#", "#", "#", "#"],
-            center: "«登録拒否事由»",
-            centerHref: "#",
-            usedLabels: ["«登録を拒否されない»"],
-            usedHrefs: ["#"],
-          }).root,
-        }).root,
-        p.contSection({
-          title: "参照している定義",
-          body: p.contLinkList({
-            hrefs: ["#", "#"],
-            texts: ["«銀行法».«第一号該当»", "«銀行法».«第二号該当»"],
-            notes: ["", ""],
-            pillTexts: ["", ""],
-            pillHrefs: ["", ""],
-          }).root,
-        }).root,
+        p.leafNote({ text: "Law.L356AC0000000059.Art52_61:349" }).root,
       ]),
     form: () => {
       const sel = (labels, unknownLabel) => p.inputSelect({ values: labels, labels, unknownLabel }).root;
@@ -238,8 +305,15 @@ document.addEventListener("DOMContentLoaded", () => {
         return f;
       };
       const term = (t, translation, status, statusLabel, note) =>
-        p.leafTermCard({ term: t, translation, href: "#decl", status, statusLabel, cite: link("民法 33", "#"), note })
-          .root;
+        p.leafTermCard({
+          term: t,
+          translation,
+          href: "#concept",
+          status,
+          statusLabel,
+          cite: link("民法 33", "#"),
+          note,
+        }).root;
       const editor = p.contListEditor({ addLabel: "追加" });
       editor.items.append(
         p.contListRow({
@@ -317,7 +391,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 ),
                 term("外国法人", "foreign juridical person", "external", "外部用語"),
               ],
-              p.contInline({ children: [txt("質問の出所: "), link("«民法».«人»", "#decl"), code(".種別")] }).root,
+              p.contInline({ children: [txt("質問の出所: "), link("«民法».«人»", "#concept"), code(".種別")] }).root,
             ),
             field(
               "内閣府令で定める基準に適合する財産的基礎を有する",
@@ -489,6 +563,8 @@ document.addEventListener("DOMContentLoaded", () => {
             link("link", "#"),
             txt(" "),
             p.leafTermLink({ text: "term link", href: "#", title: "t" }).root,
+            txt(" "),
+            p.leafRefLink({ text: "reference link", href: "#", title: "t" }).root,
             txt(" "),
             code("code"),
             txt(" "),

@@ -71,13 +71,6 @@
     for (const c of children_) if (c) el.append(c);
     return el;
   };
-  /** @param {string} tag @param {Record<string, any>} [attrs] @param {(Node | string)[]} [children] */
-  const svg = (tag, attrs = {}, children = []) => {
-    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, String(val));
-    for (const c of children) el.append(c);
-    return el;
-  };
 
   // ---- tokens --------------------------------------------------------------
 
@@ -569,6 +562,27 @@
       },
     ),
   });
+  // A reference from statute text to another provision: solid underline, in the text's own colour.
+  presentation.leafRefLink = (args) => ({
+    root: e(
+      "a",
+      { href: args.href, textContent: args.text, title: args.title },
+      {
+        styles_: [
+          ss(uniq("ref_link"), {
+            "": (s) => {
+              s.textDecoration = "underline";
+              s.textDecorationColor = varCMuted;
+              s.color = "inherit";
+            },
+            ":hover": (s) => {
+              s.color = varCAccent;
+            },
+          }),
+        ],
+      },
+    ),
+  });
   presentation.leafAnchor = (args) => ({
     root: e(
       "a",
@@ -880,27 +894,6 @@
       },
     ),
   });
-  presentation.contMetaGrid = (args) => ({
-    root: e(
-      "div",
-      {},
-      {
-        styles_: [
-          ss(uniq("meta_grid"), {
-            "": (s) => {
-              s.display = "grid";
-              s.gridTemplateColumns = "max-content 1fr";
-              s.gap = `${pXS} ${pL}`;
-            },
-          }),
-        ],
-        children_: args.labels.flatMap((l, i) => [
-          e("span", { textContent: l }, { styles_: [classMuted] }),
-          e("span", {}, { children_: [args.values[i]] }),
-        ]),
-      },
-    ),
-  });
   presentation.contLinkList = (args) => ({
     root: e(
       "ul",
@@ -925,7 +918,58 @@
     ),
   });
 
+  // A group that can be folded away: open unless it is long.
+  presentation.contDetails = (args) => ({
+    root: e(
+      "details",
+      { open: args.open },
+      {
+        styles_: [
+          ss(uniq("details"), {
+            " > summary": (s) => {
+              s.cursor = "pointer";
+            },
+            " > ul": (s) => {
+              s.marginTop = pXS;
+            },
+          }),
+        ],
+        children_: [e("summary", { textContent: args.summary }), args.body],
+      },
+    ),
+  });
+
   // ---- statute --------------------------------------------------------------
+
+  // A statement quoted where it is used: its citation (a link to it), its text, and how it bears on the page.
+  presentation.leafQuote = (args) => ({
+    root: e(
+      "blockquote",
+      {},
+      {
+        styles_: [
+          ss(uniq("quote"), {
+            "": (s) => {
+              s.margin = `${pS} 0`;
+              s.paddingLeft = pM;
+              s.borderLeft = `2px solid ${varCLine}`;
+            },
+            " > .cite": (s) => {
+              s.display = "flex";
+              s.gap = pS;
+              s.alignItems = "baseline";
+              s.flexWrap = "wrap";
+              s.fontSize = ".85rem";
+            },
+          }),
+        ],
+        children_: [
+          e("div", { className: "cite" }, { children_: [args.cite, args.note] }),
+          args.text ? e("div", { textContent: args.text }) : null,
+        ],
+      },
+    ),
+  });
 
   presentation.contTocRoot = (args) => ({
     root: e(
@@ -982,6 +1026,14 @@
       s.borderLeft = `2px solid ${varCLine}`;
     },
   });
+  // The statement the URL names: tinted, so it stands out where the page scrolled to.
+  const varCSelected = vs(uniq("c_selected"), "#e8f0fe", "#1f2a3d");
+  const classSelected = ss(uniq("elem_selected"), {
+    "": (s) => {
+      s.background = varCSelected;
+    },
+  });
+  presentation.classSelected = () => ({ value: classSelected });
   presentation.contStatuteElement = (args) => {
     const head = e(
       "div",
@@ -1031,11 +1083,36 @@
                 },
               )
             : null,
+          args.pills.length
+            ? e(
+                "span",
+                {},
+                {
+                  styles_: [
+                    ss(uniq("elem_pills"), {
+                      "": (s) => {
+                        s.display = "inline-flex";
+                        s.flexWrap = "wrap";
+                        s.gap = pXS;
+                      },
+                    }),
+                  ],
+                  children_: args.pills,
+                },
+              )
+            : null,
           args.anchor,
         ],
       },
     );
-    const root = e("div", { id: args.id }, { styles_: [classElem], children_: [head, args.panel, ...args.children] });
+    const root = e(
+      "div",
+      { id: args.id },
+      {
+        styles_: [classElem, ...(args.selected ? [classSelected] : [])],
+        children_: [head, args.panel, ...args.children],
+      },
+    );
     if (statusColor[args.status] && args.status !== "none") root.style.borderLeftColor = statusColor[args.status];
     return { root };
   };
@@ -1094,63 +1171,6 @@
       },
     ),
   });
-
-  // ---- graph -----------------------------------------------------------------
-
-  presentation.leafDepGraph = (args) => {
-    const rows = Math.max(args.depLabels.length, args.usedLabels.length, 1);
-    const w = 900,
-      rowH = 26,
-      h = Math.max(rows * rowH + 20, 60),
-      colW = 300;
-    const root = svg("svg", {
-      viewBox: `0 0 ${w} ${h}`,
-      class: ss(uniq("graph"), {
-        "": (s) => {
-          s.width = "100%";
-          s.height = "auto";
-        },
-        " text": (s) => {
-          s.fontSize = "11px";
-          s.fill = varCFg;
-        },
-        " line": (s) => {
-          s.stroke = varCMuted;
-          s.strokeWidth = "1";
-        },
-        " rect": (s) => {
-          s.fill = varCBg;
-          s.stroke = varCLine;
-        },
-        " .center rect": (s) => {
-          s.stroke = varCAccent;
-          s.strokeWidth = "2";
-        },
-      }),
-    });
-    const box = (x, y, label, href, center) => {
-      const a = svg("a", { href }, [
-        svg("rect", { x, y: y - 10, width: colW - 20, height: 20, rx: 3 }),
-        svg("text", { x: x + 6, y: y + 4 }, [
-          document.createTextNode(label.length > 34 ? `${label.slice(0, 33)}…` : label),
-        ]),
-      ]);
-      root.append(svg("g", { class: center ? "center" : "" }, [a]));
-    };
-    const cy = h / 2;
-    args.depLabels.forEach((d, i) => {
-      const y = 20 + i * rowH;
-      box(0, y, d, args.depHrefs[i]);
-      root.append(svg("line", { x1: colW - 20, y1: y, x2: colW + 10, y2: cy }));
-    });
-    box(colW + 10, cy, args.center, args.centerHref, true);
-    args.usedLabels.forEach((d, i) => {
-      const y = 20 + i * rowH;
-      root.append(svg("line", { x1: 2 * colW - 10, y1: cy, x2: 2 * colW + 20, y2: y }));
-      box(2 * colW + 20, y, d, args.usedHrefs[i]);
-    });
-    return { root: /** @type {any} */ (root) };
-  };
 
   // ---- forms ------------------------------------------------------------------
 

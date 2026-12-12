@@ -202,6 +202,16 @@ pub fn set_hidden(el: &El, hidden: bool) {
     };
 }
 
+pub fn set_input_value(el: &El, value: &str) {
+    if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+        i.set_value(value);
+    } else if let Some(s) = el.dyn_ref::<web_sys::HtmlSelectElement>() {
+        s.set_value(value);
+    } else if let Some(t) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+        t.set_value(value);
+    }
+}
+
 pub fn window() -> web_sys::Window {
     return web_sys::window().expect("window");
 }

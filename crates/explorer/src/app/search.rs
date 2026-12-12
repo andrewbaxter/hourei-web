@@ -50,7 +50,7 @@ fn draw(ix: Rc<Index>, search: Rc<RefCell<Search>>, list: El, generation: u64) {
     for h in &s.hits {
         let d = &h.doc;
         let href = match d.kind {
-            DocKind::Decl if !d.decl.is_empty() => decl_href(&d.decl),
+            DocKind::Decl if !d.decl.is_empty() => concept_href(&d.decl),
             _ if d.law_id.is_empty() => page_href(""),
             _ => law_href(&d.law_id, Some(d.path.as_str()).filter(|p| !p.is_empty())),
         };
