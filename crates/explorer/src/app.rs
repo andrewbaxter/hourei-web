@@ -1488,9 +1488,168 @@ async fn route() {
                                                 ) else {
                                                     continue
                                                 };
+                                            let href = if d.has_snapshot(law_id) {
+                                                law_href(law_id, Some(path))
+                                            } else {
+                                                egov_href(law_id)
+                                            };
                                             refs.push(
-                                                (start as usize, len as usize, law_id.to_string(), path.to_string()),
+                                                (
+                                                    start as usize,
+                                                    len as usize,
+                                                    href,
+                                                    format!("{} {path}", concept::law_title(d, law_id)),
+                                                ),
                                             );
+                                        }
+                                        let mut phrases: Vec<(usize, usize, bool)> = Vec::new();
+                                        let mut at = 0;
+                                        while at < chars.len() {
+                                            let rest: String = chars[at..].iter().collect();
+                                            match ["内閣府令・財務省令", "主務省令", "内閣府令", "財務省令", "政令", "省令"]
+                                                .iter()
+                                                .find(|x| rest.starts_with(&format!("{x}で定める"))) {
+                                                Some(x) => {
+                                                    let len = x.chars().count() + 4;
+                                                    phrases.push((at, len, *x == "政令"));
+                                                    at += len;
+                                                },
+                                                None => at += 1,
+                                            }
+                                        }
+
+                                        struct Filled {
+                                            cabinet: Vec<bool>,
+                                            href: String,
+                                            source: Vec<char>,
+                                            title: String,
+                                            words: Vec<char>,
+                                        }
+
+                                        let mut filled: Vec<Filled> = Vec::new();
+                                        for o in &own {
+                                            let suppliers: Vec<&String> =
+                                                d
+                                                    .defines_into
+                                                    .get(o.as_str())
+                                                    .map(Vec::as_slice)
+                                                    .unwrap_or_default()
+                                                    .iter()
+                                                    .filter(|(_, def)| def.role == horei_api::DefinitionRole::FillIn)
+                                                    .map(|(s, _)| s)
+                                                    .collect();
+                                            let places: BTreeSet<(String, String, bool)> =
+                                                suppliers
+                                                    .iter()
+                                                    .filter_map(|s| d.decl(s)?.provision.as_ref())
+                                                    .map(
+                                                        |p| (
+                                                            p.instrument.law_id.clone(),
+                                                            p.path(),
+                                                            p.instrument.kind == horei_api::SourceKind::CabinetOrder,
+                                                        ),
+                                                    )
+                                                    .collect();
+                                            if places.is_empty() {
+                                                continue;
+                                            }
+                                            let href = match places.iter().next() {
+                                                Some((law_id, path, _)) if
+                                                    places.len() == 1 && d.has_snapshot(law_id) => {
+                                                    law_href(law_id, Some(path))
+                                                },
+                                                _ => concept_href(o),
+                                            };
+                                            let title =
+                                                format!(
+                                                    "{} {}",
+                                                    t("filledBy"),
+                                                    suppliers
+                                                        .iter()
+                                                        .map(|s| concept::cite_label(d, s))
+                                                        .collect::<BTreeSet<_>>()
+                                                        .into_iter()
+                                                        .collect::<Vec<_>>()
+                                                        .join(", "),
+                                                );
+                                            filled.push(Filled {
+                                                source: d
+                                                    .decl(o)
+                                                    .and_then(|x| x.term.as_ref())
+                                                    .map(|x| x.source.chars().collect())
+                                                    .unwrap_or_default(),
+                                                href: href,
+                                                title: title,
+                                                cabinet: places.iter().map(|x| x.2).collect(),
+                                                words: std::iter::once(o.as_str())
+                                                    .chain(suppliers.iter().map(|s| s.as_str()))
+                                                    .map(short)
+                                                    .collect::<Vec<_>>()
+                                                    .join("|")
+                                                    .chars()
+                                                    .collect(),
+                                            });
+                                        }
+                                        let mut owner: Vec<Option<usize>> = vec![
+                                            None;
+                                            phrases.len()
+                                        ];
+                                        for (k, Filled { source, .. }) in filled.iter().enumerate() {
+                                            if source.is_empty() {
+                                                continue;
+                                            }
+                                            for start in 0 ..= chars.len().saturating_sub(source.len()) {
+                                                if chars[start .. start + source.len()] != source[..] {
+                                                    continue;
+                                                }
+                                                for (j, (at, len, _)) in phrases.iter().enumerate() {
+                                                    if *at >= start && at + len <= start + source.len() {
+                                                        owner[j] = Some(k);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let claimed = owner.clone();
+                                        for (j, (at, len, cabinet)) in phrases.iter().enumerate() {
+                                            if owner[j].is_some() {
+                                                continue;
+                                            }
+                                            let candidates: Vec<usize> =
+                                                (0 .. filled.len())
+                                                    .filter(|k| filled[*k].cabinet.contains(cabinet))
+                                                    .collect();
+                                            let after = &chars[at + len .. (at + len + 20).min(chars.len())];
+                                            let score = |k: usize| {
+                                                let words = &filled[k].words;
+                                                return (1 ..= after.len())
+                                                    .take_while(|n| words.windows(*n).any(|w| w == &after[..*n]))
+                                                    .last()
+                                                    .unwrap_or(0);
+                                            };
+                                            let best = candidates.iter().map(|k| score(*k)).max().unwrap_or(0);
+                                            let top: Vec<usize> =
+                                                candidates.iter().copied().filter(|k| score(*k) == best).collect();
+                                            let unclaimed: Vec<usize> =
+                                                candidates
+                                                    .iter()
+                                                    .copied()
+                                                    .filter(|k| !claimed.contains(&Some(*k)))
+                                                    .collect();
+                                            owner[j] = match (&top[..], &unclaimed[..]) {
+                                                ([k], _) if best >= 2 => Some(*k),
+                                                (_, [k]) => Some(*k),
+                                                _ => None,
+                                            };
+                                        }
+                                        for (j, (at, len, _)) in phrases.iter().enumerate() {
+                                            let Some(k) = owner[j] else {
+                                                continue
+                                            };
+                                            if refs.iter().all(|x| x.0 + x.1 <= *at || at + len <= x.0) {
+                                                refs.push(
+                                                    (*at, *len, filled[k].href.clone(), filled[k].title.clone()),
+                                                );
+                                            }
                                         }
                                         refs.sort();
                                         let mut out = Vec::new();
@@ -1501,19 +1660,14 @@ async fn route() {
                                             while r < refs.len() && refs[r].0 < i {
                                                 r += 1;
                                             }
-                                            if let Some((start, len, law_id, path)) =
+                                            if let Some((start, len, href, title)) =
                                                 refs.get(r).filter(|x| x.0 == i && x.1 > 0) {
                                                 let end = (start + len).min(chars.len());
                                                 flush(&mut buf, &mut out);
-                                                let href = if d.has_snapshot(law_id) {
-                                                    law_href(law_id, Some(path))
-                                                } else {
-                                                    egov_href(law_id)
-                                                };
                                                 out.push(leaf_ref_link(LeafRefLinkArgs {
                                                     text: chars[i .. end].iter().collect(),
-                                                    href: href,
-                                                    title: Some(format!("{} {path}", concept::law_title(d, law_id))),
+                                                    href: href.clone(),
+                                                    title: Some(title.clone()),
                                                 }).root);
                                                 i = end;
                                                 r += 1;
@@ -1528,15 +1682,32 @@ async fn route() {
                                             }
                                             if let Some((term, name)) =
                                                 d.terms.iter().find(|(term, _)| rest.starts_with(term.as_str())) {
-                                                let n = term.chars().count();
-                                                if refs.get(r).is_none_or(|x| x.0 >= i + n) {
+                                                let end = i + term.chars().count();
+                                                let inner = refs[r..].iter().take_while(|x| x.0 < end).count();
+                                                if refs[r .. r + inner].iter().all(|x| x.0 + x.1 <= end) {
                                                     flush(&mut buf, &mut out);
-                                                    out.push(leaf_term_link(LeafTermLinkArgs {
-                                                        text: term.clone(),
-                                                        href: concept_href(name),
-                                                        title: name.clone(),
-                                                    }).root);
-                                                    i += n;
+                                                    let piece =
+                                                        |from: usize, to: usize| leaf_term_link(LeafTermLinkArgs {
+                                                            text: chars[from .. to].iter().collect(),
+                                                            href: concept_href(name),
+                                                            title: name.clone(),
+                                                        }).root;
+                                                    for (start, len, href, title) in &refs[r .. r + inner] {
+                                                        if *start > i {
+                                                            out.push(piece(i, *start));
+                                                        }
+                                                        out.push(leaf_ref_link(LeafRefLinkArgs {
+                                                            text: chars[*start .. start + len].iter().collect(),
+                                                            href: href.clone(),
+                                                            title: Some(title.clone()),
+                                                        }).root);
+                                                        i = start + len;
+                                                    }
+                                                    if i < end {
+                                                        out.push(piece(i, end));
+                                                    }
+                                                    i = end;
+                                                    r += inner;
                                                     continue;
                                                 }
                                             }
