@@ -328,13 +328,7 @@ fn form_href_with(name: &str, inputs: &BTreeMap<String, Value>) -> String {
     if inputs.is_empty() {
         return base;
     }
-    let json = serde_json::to_string(inputs).unwrap_or_default();
-    let sep = if base.contains('?') {
-        '&'
-    } else {
-        '?'
-    };
-    return format!("{base}{sep}in={}", js_sys::encode_uri_component(&json));
+    return with_param(base, "in", &serde_json::to_string(inputs).unwrap_or_default());
 }
 
 struct FormState {
@@ -975,6 +969,7 @@ async fn route() {
         None => (full.clone(), Choice::default()),
     };
     let q = full.split_once('?').and_then(|(_, qs)| search::param(qs, "q")).unwrap_or_default();
+    let mark = full.split_once('?').and_then(|(_, qs)| search::param(qs, "mark")).unwrap_or_default();
     let form_inputs: BTreeMap<String, Value> =
         full
             .split_once('?')
@@ -1303,6 +1298,26 @@ async fn route() {
                     }
                     if parts.len() >= 3 {
                         let path = parts[2..].join("/");
+                        let mark: &str = &mark;
+                        let mut base: BTreeMap<String, String> = BTreeMap::new();
+                        if d.view.is_some() {
+                            let base_law: Option<Json> =
+                                js::fetch_text(&content_url(&format!("law/{}.json", parts[1])))
+                                    .await
+                                    .ok()
+                                    .and_then(|s| serde_json::from_str(&s).ok());
+                            let mut todo: Vec<&Json> = base_law.iter().map(|l| &l["root"]).collect();
+                            while let Some(n) = todo.pop() {
+                                if let (Some(p), Some(s)) =
+                                    (
+                                        n.get("path").and_then(|x| x.as_str()),
+                                        n.get("text").and_then(|x| x.as_str()),
+                                    ) {
+                                    base.insert(p.to_string(), s.to_string());
+                                }
+                                todo.extend(children(n));
+                            }
+                        }
                         'view_article: {
                             let d: &Rc<Data> = &d;
                             let law_id: &str = &parts[1];
@@ -1319,6 +1334,8 @@ async fn route() {
                                 n: &Json,
                                 inherited: &[String],
                                 selected: &str,
+                                mark: &str,
+                                base: &BTreeMap<String, String>,
                             ) -> El {
                                 let path = n.get("path").and_then(|p| p.as_str()).map(str::to_string);
                                 let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
@@ -1415,6 +1432,32 @@ async fn route() {
                                 let title = node_label(n);
                                 let body_text =
                                     n.get("text").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| {
+                                        let old = match &path {
+                                            Some(p) if !base.is_empty() => Some(
+                                                base.get(p).map(String::as_str).unwrap_or(""),
+                                            ),
+                                            _ => None,
+                                        };
+                                        if let Some(old) = old.filter(|old| *old != s) {
+                                            let (a, b): (Vec<char>, Vec<char>) =
+                                                (old.chars().collect(), s.chars().collect());
+                                            let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+                                            let suf =
+                                                a[pre..]
+                                                    .iter()
+                                                    .rev()
+                                                    .zip(b[pre..].iter().rev())
+                                                    .take_while(|(x, y)| x == y)
+                                                    .count();
+                                            let piece = |c: &[char]| c.iter().collect::<String>();
+                                            return inline(vec![text(&piece(&b[..pre])), leaf_edit(LeafEditArgs {
+                                                inserted: false,
+                                                text: piece(&a[pre .. a.len() - suf]),
+                                            }).root, leaf_edit(LeafEditArgs {
+                                                inserted: true,
+                                                text: piece(&b[pre .. b.len() - suf]),
+                                            }).root, text(&piece(&b[b.len() - suf..]))]);
+                                        }
                                         let links: Vec<&Json> =
                                             n
                                                 .get("links")
@@ -1474,6 +1517,12 @@ async fn route() {
                                                 continue;
                                             }
                                             let rest: String = chars[i..].iter().collect();
+                                            if !mark.is_empty() && rest.starts_with(mark) {
+                                                flush(&mut buf, &mut out);
+                                                out.push(leaf_mark(LeafMarkArgs { text: mark.to_string() }).root);
+                                                i += mark.chars().count();
+                                                continue;
+                                            }
                                             if let Some((term, name)) =
                                                 d.terms.iter().find(|(term, _)| rest.starts_with(term.as_str())) {
                                                 let n = term.chars().count();
@@ -1585,7 +1634,7 @@ async fn route() {
                                             }
                                             let n = d.vectors_by_fn.get(o.as_str()).map(Vec::len).unwrap_or(0);
                                             if n > 0 {
-                                                examples.push((format!("{} {n}", t("examples")), concept_href(o)));
+                                                examples.push((n, concept_href(o)));
                                             }
                                         }
                                         capped(&mut out, filled);
@@ -1608,7 +1657,10 @@ async fn route() {
                                                 )
                                                 .collect();
                                         capped(&mut out, applied);
-                                        capped(&mut out, examples);
+                                        if let Some((_, href)) = examples.first() {
+                                            let total: usize = examples.iter().map(|(n, _)| n).sum();
+                                            out.push(pill_link(format!("{} {total}", t("examples")), href.clone()));
+                                        }
                                         break 'statement_pills out;
                                     },
                                     None => vec![],
@@ -1621,12 +1673,21 @@ async fn route() {
                                 let kids =
                                     children(n)
                                         .into_iter()
-                                        .map(|c| render(d, law_id, c, &pass_down, selected))
+                                        .map(|c| render(d, law_id, c, &pass_down, selected, mark, base))
                                         .collect();
                                 return cont_statute_element(ContStatuteElementArgs {
                                     status: status,
                                     id: id,
                                     button: button,
+                                    title_href: path
+                                        .as_ref()
+                                        .filter(|_| !title.is_empty())
+                                        .map(|p| law_href(law_id, Some(p))),
+                                    anchor: if title.is_empty() {
+                                        anchor
+                                    } else {
+                                        None
+                                    },
                                     title: if title.is_empty() {
                                         None
                                     } else {
@@ -1634,7 +1695,6 @@ async fn route() {
                                     },
                                     text: body_text,
                                     pills: pills,
-                                    anchor: anchor,
                                     selected: path.as_deref() == Some(selected),
                                     panel: panel,
                                     children: kids,
@@ -1646,7 +1706,7 @@ async fn route() {
                                 subtitle: Some(
                                     link(law["law_num"].as_str().unwrap_or(""), &law_href(law_id, None)),
                                 ),
-                            }).root, render(d, law_id, node, &[], path)];
+                            }).root, render(d, law_id, node, &[], path, mark, &base)];
                             let tree = concept::Tree::new(law);
                             if let Some(g) = concept::glossary(d, law_id, &tree, Some(article)) {
                                 out.push(g);
@@ -1722,7 +1782,7 @@ async fn route() {
                             ];
                         let tree = concept::Tree::new(law);
                         if let Some(g) = concept::glossary(&d, law_id, &tree, None) {
-                            out.push(g);
+                            out.insert(1, g);
                         }
                         stack(out)
                     }
@@ -1869,13 +1929,15 @@ async fn route() {
                         refresh();
                     });
                 }
-                let mut out = vec![page_title(PageTitleArgs {
-                    title: String::new(),
-                    subtitle: decl.provision.as_ref().map(provision_link),
-                }).root];
-                if let Some(h1) = out[0].query_selector("h1").ok().flatten() {
-                    h1.append_child(&code(name)).unwrap();
+                let mut subtitle = vec![code(name)];
+                if let Some(p) = &decl.provision {
+                    subtitle.push(text(" "));
+                    subtitle.push(provision_link(p));
                 }
+                let mut out = vec![page_title(PageTitleArgs {
+                    title: concept::concept_title(d, name),
+                    subtitle: Some(inline(subtitle)),
+                }).root];
                 if let Some(doc) = &decl.doc {
                     out.push(par(vec![text(doc)]));
                 }
@@ -3485,4 +3547,13 @@ Answer from the tools, not from memory: search or get_provision for statute text
         title: t("ai"),
         subtitle: None,
     }).root, note(&t("aiIntro")), chat]);
+}
+
+fn with_param(href: String, key: &str, value: &str) -> String {
+    let sep = if href.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    return format!("{href}{sep}{key}={}", js_sys::encode_uri_component(value));
 }

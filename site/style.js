@@ -583,6 +583,29 @@
       },
     ),
   });
+  // A search match inside statute text.
+  presentation.leafMark = (args) => ({ root: e("mark", { textContent: args.text }) });
+  // Text a view inserts into, or strikes from, the base text.
+  presentation.leafEdit = (args) => ({
+    root: e(
+      args.inserted ? "ins" : "del",
+      { textContent: args.text },
+      {
+        styles_: [
+          ss(uniq("edit"), {
+            "": (s) => {
+              s.textDecorationThickness = "1px";
+            },
+          }),
+          ss(uniq(args.inserted ? "edit_ins" : "edit_del"), {
+            "": (s) => {
+              s.background = args.inserted ? varCTrue : varCFalse;
+            },
+          }),
+        ],
+      },
+    ),
+  });
   presentation.leafAnchor = (args) => ({
     root: e(
       "a",
@@ -771,11 +794,11 @@
     const label =
       { cited: `${args.labelLean} ${args.count}`, covered: `${args.labelLean} ↑`, partial: `${args.labelLean} ↓` }[
         args.status
-      ] || args.labelUnencoded;
+      ] || " ";
     const color = { cited: varCCited, covered: varCCovered, partial: varCPartial }[args.status];
     const root = e(
       "button",
-      { type: "button", textContent: label, title: args.path },
+      { type: "button", textContent: label, title: color ? args.path : `${args.labelUnencoded} ${args.path}` },
       {
         styles_: [
           classButton,
@@ -790,6 +813,7 @@
             : [
                 ss(uniq("provision_button_unencoded"), {
                   "": (s) => {
+                    s.minWidth = "2.5rem";
                     s.color = varCMuted;
                     s.borderStyle = "dashed";
                   },
@@ -1028,8 +1052,9 @@
   });
   // The statement the URL names: tinted, so it stands out where the page scrolled to.
   const varCSelected = vs(uniq("c_selected"), "#e8f0fe", "#1f2a3d");
+  // Only the statement's own line is tinted, not the items under it.
   const classSelected = ss(uniq("elem_selected"), {
-    "": (s) => {
+    " > div:first-child": (s) => {
       s.background = varCSelected;
     },
   });
@@ -1053,14 +1078,19 @@
           args.button,
           args.title
             ? e(
-                "span",
-                { textContent: args.title },
+                args.titleHref ? "a" : "span",
+                { textContent: args.title, href: args.titleHref },
                 {
                   styles_: [
                     ss(uniq("elem_title"), {
                       "": (s) => {
                         s.fontWeight = "600";
                         s.whiteSpace = "nowrap";
+                        s.color = "inherit";
+                        s.textDecoration = "none";
+                      },
+                      ":hover": (s) => {
+                        s.textDecoration = "underline";
                       },
                     }),
                   ],

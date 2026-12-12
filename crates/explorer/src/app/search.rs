@@ -52,7 +52,10 @@ fn draw(ix: Rc<Index>, search: Rc<RefCell<Search>>, list: El, generation: u64) {
         let href = match d.kind {
             DocKind::Decl if !d.decl.is_empty() => concept_href(&d.decl),
             _ if d.law_id.is_empty() => page_href(""),
-            _ => law_href(&d.law_id, Some(d.path.as_str()).filter(|p| !p.is_empty())),
+            _ => {
+                let (_, matched, _) = snippet(&h.field, h.mark, 0, 0);
+                with_param(law_href(&d.law_id, Some(d.path.as_str()).filter(|p| !p.is_empty())), "mark", &matched)
+            },
         };
         let mut context = d.context.clone();
         let label = match (d.label.is_empty(), context.pop()) {

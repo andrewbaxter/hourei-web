@@ -1,3 +1,137 @@
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_concept_spanning_laws_stays_with_its_declaration() {
+        let (e, by_name) =
+            export(
+                vec![
+                    decl("壬", Some(("X", "3", Some(1))), false, &["癸"]),
+                    decl("癸", Some(("Y", "1", None)), false, &[]),
+                ],
+            );
+        let d = &e.decls[by_name["壬"]];
+        let parts = part_of(&e, &by_name, d);
+        assert_eq!(placement_law(d, &parts).as_deref(), Some("X"));
+        let (e, by_name) =
+            export(vec![decl("子", None, false, &["癸"]), decl("癸", Some(("Y", "1", None)), false, &[])]);
+        let d = &e.decls[by_name["子"]];
+        assert_eq!(placement_law(d, &part_of(&e, &by_name, d)).as_deref(), Some("Y"));
+    }
+
+    #[test]
+    fn a_definition_is_scoped_where_it_says() {
+        let law = law();
+        let tree = Tree::new(&law);
+        let (e, by_name) =
+            export(
+                vec![
+                    decl("甲", Some(("X", "2", Some(1))), true, &[]),
+                    decl("丙", Some(("X", "2", Some(2))), true, &[]),
+                ],
+            );
+        let scope = |name: &str| {
+            let d = &e.decls[by_name[name]];
+            let parts = part_of(&e, &by_name, d);
+            return scope_chain(&tree, "X", d, &parts).iter().map(|n| step_label(n)).collect::<Vec<_>>();
+        };
+        assert_eq!(scope("甲"), Vec::<String>::new());
+        assert_eq!(scope("丙"), ["", "第一章"]);
+    }
+
+    #[test]
+    fn a_rule_is_placed_at_the_lowest_element_holding_what_it_is_part_of() {
+        let law = law();
+        let tree = Tree::new(&law);
+        let (e, by_name) =
+            export(
+                vec![
+                    decl("戊", Some(("X", "3", Some(1))), false, &["庚", "甲"]),
+                    decl("庚", Some(("X", "3", Some(2))), false, &[]),
+                    decl("甲", Some(("X", "2", Some(1))), true, &[]),
+                ],
+            );
+        let d = &e.decls[by_name["戊"]];
+        let parts = part_of(&e, &by_name, d);
+        let cited: Vec<(&str, Option<&str>)> =
+            parts.iter().map(|p| (p.path.as_str(), p.via.as_deref())).collect();
+        assert_eq!(cited, [("3/1", None), ("3/2", Some("庚"))]);
+        let chain = scope_chain(&tree, "X", d, &parts);
+        assert_eq!(chain.last().and_then(|n| n.get("path")).and_then(|p| p.as_str()), Some("3"));
+    }
+
+    fn decl(name: &str, cites: Option<(&str, &str, Option<u64>)>, term: bool, deps: &[&str]) -> DeclExport {
+        let provision = cites.map(|(law, article, paragraph)| {
+            return serde_json::json!({
+                "instrument": {
+                    "kind": "act",
+                    "lawId": law,
+                    "revisionId": "r"
+                },
+                "article": article,
+                "paragraph": paragraph,
+            });
+        });
+        let term = term.then(|| serde_json::json!({
+            "source": name,
+            "status": "defined"
+        }));
+        return serde_json::from_value(serde_json::json!({
+            "name": name,
+            "module": "Law.LX.Art2",
+            "kind": "def",
+            "type": "Prop",
+            "provision": provision,
+            "term": term,
+            "deps": deps,
+        })).unwrap();
+    }
+
+    fn export(decls: Vec<DeclExport>) -> (Export, BTreeMap<String, usize>) {
+        let by_name = decls.iter().enumerate().map(|(i, d)| (d.name.clone(), i)).collect();
+        return (Export {
+            decls: decls,
+            ..Default::default()
+        }, by_name);
+    }
+
+    fn law() -> Json {
+        let para = |path: &str, num: &str, text: &str| serde_json::json!({
+            "tag": "Paragraph",
+            "path": path,
+            "num": num,
+            "text": text,
+        });
+        return serde_json::json!({
+            "root": {
+                "tag": "LawBody",
+                "children":[{
+                    "tag": "MainProvision",
+                    "children":[{
+                        "tag": "Chapter",
+                        "title": "第一章",
+                        "children":[{
+                            "tag": "Article",
+                            "path": "2",
+                            "title": "第二条",
+                            "children":[
+                                para("2/1", "1", "この法律において「甲」とは、乙をいう。"),
+                                para("2/2", "2", "この章において「丙」とは、丁をいう。"),
+                            ]
+                        }, {
+                            "tag": "Article",
+                            "path": "3",
+                            "title": "第三条",
+                            "children":[para("3/1", "1", "戊は、己とする。"), para("3/2", "2", "庚は、辛とする。"),]
+                        },]
+                    },]
+                },]
+            }
+        });
+    }
+}
+
 use {
     horei_api::{
         DeclExport,
@@ -41,7 +175,7 @@ pub(super) fn concept_title(d: &Data, name: &str) -> String {
 }
 
 pub(super) fn glossary(d: &Data, law_id: &str, tree: &Tree<'_>, within: Option<&str>) -> Option<El> {
-    let mut groups: BTreeMap<Vec<String>, Vec<&DeclExport>> = BTreeMap::new();
+    let mut groups: BTreeMap<(Vec<usize>, Vec<String>), Vec<&DeclExport>> = BTreeMap::new();
     for decl in d.export.decls.iter().filter(|x| x.term.is_some()) {
         let parts = d.part_of(decl);
         if placement_law(decl, &parts).as_deref() != Some(law_id) {
@@ -50,8 +184,14 @@ pub(super) fn glossary(d: &Data, law_id: &str, tree: &Tree<'_>, within: Option<&
         let chain = scope_chain(tree, law_id, decl, &parts);
         let article = chain.iter().position(|n| n.get("tag").and_then(|x| x.as_str()) == Some("Article"));
         let key = match (within, article) {
-            (None, None) => chain.iter().map(|n| step_label(n)).filter(|l| !l.is_empty()).collect(),
-            (Some(a), Some(i)) if chain[i].get("path").and_then(|p| p.as_str()) == Some(a) => vec![],
+            (None, None) => (
+                chain
+                    .windows(2)
+                    .map(|w| children(w[0]).iter().position(|c| std::ptr::eq(*c, w[1])).unwrap_or(0))
+                    .collect(),
+                chain.iter().map(|n| step_label(n)).filter(|l| !l.is_empty()).collect(),
+            ),
+            (Some(a), Some(i)) if chain[i].get("path").and_then(|p| p.as_str()) == Some(a) => (vec![], vec![]),
             _ => continue,
         };
         groups.entry(key).or_default().push(decl);
@@ -60,19 +200,25 @@ pub(super) fn glossary(d: &Data, law_id: &str, tree: &Tree<'_>, within: Option<&
         return None;
     }
     let mut out = Vec::new();
-    for (key, mut decls) in groups {
+    for ((_, key), mut decls) in groups {
         decls.sort_by(|a, b| a.term.as_ref().map(|t| &t.source).cmp(&b.term.as_ref().map(|t| &t.source)));
+        let cards: Vec<El> =
+            decls
+                .iter()
+                .filter_map(|decl| decl.term.as_ref().map(|term| term_card(&decl.name, term, None, false)))
+                .collect();
         if within.is_none() {
-            out.push(par(vec![text(&if key.is_empty() {
-                t("wholeLaw")
-            } else {
-                key.join(" › ")
-            })]));
-        }
-        for decl in decls {
-            if let Some(term) = &decl.term {
-                out.push(term_card(&decl.name, term, None, false));
-            }
+            out.push(cont_details(ContDetailsArgs {
+                summary: format!("{} ({})", if key.is_empty() {
+                    t("wholeLaw")
+                } else {
+                    key.join(" › ")
+                }, cards.len()),
+                body: stack(cards),
+                open: false,
+            }).root);
+        } else {
+            out.extend(cards);
         }
     }
     return Some(section(&t("glossary"), stack(out)));
@@ -282,7 +428,13 @@ pub(super) async fn view_concept(d: &Rc<Data>, name: &str, crumbs: &mut Vec<El>)
     crumbs.extend(concept_crumbs(d, name).await);
     let parts = d.part_of(decl);
     let mut laws: BTreeMap<String, Rc<Json>> = BTreeMap::new();
-    for law_id in parts.iter().map(|p| p.law_id.clone()) {
+    let used = d.used_by.get(name).cloned().unwrap_or_default();
+    let user_laws =
+        used
+            .iter()
+            .filter_map(|u| d.decl(u).and_then(|x| x.provision.as_ref()))
+            .map(|p| p.instrument.law_id.clone());
+    for law_id in parts.iter().map(|p| p.law_id.clone()).chain(user_laws) {
         if laws.contains_key(&law_id) || !d.has_snapshot(&law_id) {
             continue;
         }
@@ -410,22 +562,31 @@ pub(super) async fn view_concept(d: &Rc<Data>, name: &str, crumbs: &mut Vec<El>)
     if !uses.is_empty() {
         out.push(section(&t("deps"), edge_list(uses)));
     }
-    let used = d.used_by.get(name).cloned().unwrap_or_default();
     if !used.is_empty() {
-        let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut groups: BTreeMap<(String, Vec<u64>, String), Vec<String>> = BTreeMap::new();
         for u in &used {
             let key = match d.decl(u).and_then(|x| x.provision.as_ref()) {
-                Some(p) => format!(
-                    "{} {}",
-                    law_title(d, &p.instrument.law_id),
-                    p.path().split('/').next().unwrap_or("")
-                ),
-                None => t("library"),
+                Some(p) => {
+                    let path = p.path();
+                    let article = path.split('/').next().unwrap_or("").to_string();
+                    let order = article.split('_').map(|x| x.parse().unwrap_or(u64::MAX)).collect();
+                    let title =
+                        trees
+                            .get(p.instrument.law_id.as_str())
+                            .and_then(|tree| tree.chain(&article))
+                            .and_then(|c| c.last())
+                            .and_then(|n| n.get("title"))
+                            .and_then(|x| x.as_str())
+                            .map(str::to_string)
+                            .unwrap_or(article);
+                    (p.instrument.law_id.clone(), order, format!("{} {title}", law_title(d, &p.instrument.law_id)))
+                },
+                None => (String::new(), vec![], t("library")),
             };
             groups.entry(key).or_default().push(u.clone());
         }
         let open = used.len() <= 20;
-        let body = groups.into_iter().map(|(key, names)| {
+        let body = groups.into_iter().map(|((_, _, key), names)| {
             return cont_details(ContDetailsArgs {
                 summary: format!("{key} ({})", names.len()),
                 body: edge_list(names.into_iter().map(|n| (n, None)).collect()),

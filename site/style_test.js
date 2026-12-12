@@ -131,6 +131,7 @@ document.addEventListener("DOMContentLoaded", () => {
         p.contStatuteElement({
           pills: withPanel ? pills : [],
           selected,
+          titleHref: title ? "#article" : undefined,
           status,
           id: undefined,
           title,
@@ -150,6 +151,7 @@ document.addEventListener("DOMContentLoaded", () => {
         p.pageTitle({ title: "銀行法", subtitle: link("昭和五十六年法律第五十九号", "#toc") }).root,
         p.contStatuteElement({
           status: "partial",
+          titleHref: "#article",
           pills: [],
           selected: false,
           title: "第五十二条の六十一の二　（登録）",
@@ -565,6 +567,11 @@ document.addEventListener("DOMContentLoaded", () => {
             p.leafTermLink({ text: "term link", href: "#", title: "t" }).root,
             txt(" "),
             p.leafRefLink({ text: "reference link", href: "#", title: "t" }).root,
+            txt(" "),
+            p.leafMark({ text: "search match" }).root,
+            txt(" "),
+            p.leafEdit({ inserted: false, text: "struck" }).root,
+            p.leafEdit({ inserted: true, text: "inserted" }).root,
             txt(" "),
             code("code"),
             txt(" "),
