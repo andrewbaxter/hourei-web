@@ -83,7 +83,7 @@ they are.
 |---|---|---|
 | Laws | `#/` | Laws |
 | Law tree | `#/law/<lawId>` | Laws › 銀行法 |
-| Statement | `#/law/<lawId>/<path>` (the law page, scrolled to and highlighting the statement) | Laws › 銀行法 › 第五十二条の六十一の五 |
+| Statement | `#/law/<lawId>/<path>` (the article page, scrolled to and highlighting the statement) | Laws › 銀行法 › 第五十二条の六十一の五 |
 | Concept | `#/concept/<name>` | its scope (below) › concept |
 | Form | `#/form/<name>?<inputs>` | … › concept › Form |
 
@@ -100,11 +100,11 @@ they are.
 
 | Information | Axis |
 |---|---|
-| Coverage | left gutter marker: colour and shape (not colour alone); empty when uncovered |
+| Coverage | left gutter marker, a Material Symbols icon named in `site/icons.json` (the font is subset to those): colour and shape (not colour alone), and a muted empty circle when uncovered |
 | Lean encoding | the same gutter marker is the button; it opens a panel under the statement listing the concepts that cite it, with their Lean source |
 | Cross-references, delegating phrases (「政令で定める」) | in the text, solid underline, to the target statement |
 | Defined-term uses (later) | in the text, dotted underline, to the concept |
-| Permalink / select | the element's own number (第一条, ２, 一); a hover ¶ for paragraphs that show none. Selecting updates the URL with `history.replaceState` and highlights, without re-routing |
+| Permalink / select | the element's own number (第一条, ２, 一); a hover ¶ for paragraphs that show none. Each is a plain link to the statement's URL; the router sees the article is already shown and only moves the highlight, without re-rendering |
 | Selected statement | background tint over the element |
 | Search hits | `<mark>` on the matched span |
 | Part of, filled by / defines, applied by (準用), examples | small pills at the end of the element, each a link: "part of «選挙権を有する»", "filled by 施行令5", "open input" (delegated, not yet encoded), "defines 銀行法15①" |
