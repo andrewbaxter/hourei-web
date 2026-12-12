@@ -77,10 +77,12 @@ pub async fn eval(nix: &str, attr: &str) -> anyhow::Result<Derivation> {
     });
 }
 
+/// Builds quietly (-Q): build logs are long (every crate, every test), and a
+/// failing build still prints its last log-lines lines and how to get the rest.
 pub async fn realise(drv: &str) -> Result<(), OpError> {
     let status =
         Command::new("nix-store")
-            .args(["--realise", drv])
+            .args(["--realise", "--no-build-output", drv])
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .status()

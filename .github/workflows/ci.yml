@@ -15,12 +15,13 @@ permissions:
 # Pull requests get its diff against the sanitized production state, which
 # builds nothing.
 #
-# Caching: Magic Nix Cache serves the GitHub Actions cache as a nix
-# substituter. Every store path a run builds (cargo dependencies, the
-# pinned Terraform provider, the checks, the image) is uploaded, and a later
-# run fetches only the paths it needs, so a pull request's diff pulls just
-# horei-deploy. Paths from cache.nixos.org are not stored. If the cache is
-# unavailable or rate-limited, nix builds instead; runs get slower, not wrong.
+# Caching (diff and deploy; lint has its own): Magic Nix Cache serves the
+# GitHub Actions cache as a nix substituter. Every store path a run builds
+# (cargo dependencies, the pinned Terraform provider, the checks, the image)
+# is uploaded, and a later run fetches only the paths it needs, so a pull
+# request's diff pulls just horei-deploy. Paths from cache.nixos.org are not
+# stored. If the cache is unavailable or rate-limited, nix builds instead;
+# runs get slower, not wrong.
 #
 # hourei is the laws/ submodule, so checkouts fetch it.
 env:
@@ -43,7 +44,14 @@ env:
 
 jobs:
   # Formatting and lint (nix/lint.sh, also the pre-commit hook): fails if
-  # anything is unformatted or rust-ai-lint finds a problem.
+  # anything is unformatted or rust-ai-lint finds a problem. Runs alongside
+  # deploy rather than gating it.
+  #
+  # Not Magic Nix Cache: lint's closure is ~3 GiB, nearly all of it
+  # rust-ai-lint's own rustc from cache.nixos.org, which Magic Nix Cache
+  # doesn't store (so every run downloaded it again), and its post step took
+  # about four minutes. cache-nix-action restores the whole store as one
+  # archive and saves only when the lint tooling changes.
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -51,11 +59,26 @@ jobs:
         with:
           submodules: true
       - uses: cachix/install-nix-action@v31
-      - uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
-          use-gha-cache: true
-          use-flakehub: false
-      - run: nix-build -A lint -o lint
+          extra_nix_config: log-lines = 200
+      - uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-lint-${{ runner.os }}-${{ hashFiles('default.nix', 'nix/*.nix') }}
+          restore-prefixes-first-match: nix-lint-${{ runner.os }}-
+          gc-max-store-size-linux: 6G
+      # rust-ai-lint runs cargo check into target/rust-ai-lint (target is
+      # nosync/target here, see lint.sh). It rebuilds the workspace's own
+      # crates itself; this keeps the dependencies.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            nosync/target
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: rust-ai-lint-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'nix/rust-ai-lint.nix') }}
+          restore-keys: rust-ai-lint-${{ runner.os }}-
+      - run: nix-build -Q -A lint -o lint
       - run: lint/bin/lint --check
 
   # Fork PRs get no OIDC token, so they are skipped.
@@ -71,6 +94,8 @@ jobs:
         with:
           submodules: true
       - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: log-lines = 200
       - uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
           # Only the GitHub Actions cache. FlakeHub would otherwise be tried
@@ -90,14 +115,13 @@ jobs:
           token_format: access_token
           # Site Verification (proving the domain for Cloud Run) has its own scope.
           access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification,https://www.googleapis.com/auth/userinfo.email
-      - run: nix-build -A horei-deploy -o horei-deploy
+      - run: nix-build -Q -A horei-deploy -o horei-deploy
       - run: horei-deploy/bin/horei-deploy diff --against-sanitized --comment
         env:
           GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           GITHUB_TOKEN: ${{ github.token }}
 
   deploy:
-    needs: lint
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency: deploy-production
@@ -110,6 +134,8 @@ jobs:
         with:
           submodules: true
       - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: log-lines = 200
       - uses: DeterminateSystems/magic-nix-cache-action@v15
         with:
           # Only the GitHub Actions cache. FlakeHub would otherwise be tried
@@ -123,7 +149,7 @@ jobs:
           service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
           token_format: access_token
           access_token_scopes: https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/siteverification,https://www.googleapis.com/auth/userinfo.email
-      - run: nix-build -A horei-deploy -o horei-deploy
+      - run: nix-build -Q -A horei-deploy -o horei-deploy
       - run: horei-deploy/bin/horei-deploy apply
         env:
           GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
