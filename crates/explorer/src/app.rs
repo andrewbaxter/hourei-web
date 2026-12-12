@@ -91,9 +91,24 @@ thread_local!{
 }
 
 thread_local!{
+    static SHOWN_ARTICLE: RefCell<Option<String>> = const {
+        RefCell::new(None)
+    };
+}
+
+thread_local!{
     static CONTENT: RefCell<Option<(String, ContentStatus)>> = const {
         RefCell::new(None)
     };
+}
+
+fn article_target(full: &str) -> Option<(String, String)> {
+    let (hash, query) = full.split_once('?').unwrap_or((full, ""));
+    let rest = hash.strip_prefix("#/law/")?;
+    let (law_id, path) = rest.split_once('/')?;
+    let path: Vec<String> =
+        path.split('/').map(|p| js_sys::decode_uri_component(p).map(String::from).unwrap_or_default()).collect();
+    return Some((format!("{law_id}/{}?{query}", path[0]), path.join("/")));
 }
 
 #[derive(Default)]
@@ -911,16 +926,33 @@ struct Root {
 impl Root { }
 
 async fn route() {
-    {
-        let old = js::PAGE_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
-        js::LAST_PAGE_CLOSURES.with(|c| *c.borrow_mut() = old);
-    }
-    let root = ROOT.with(|r| r.borrow().clone()).expect("root loaded");
     let mut full = js::window().location().hash().unwrap_or_default();
     if let Some(rest) = full.strip_prefix("#/decl/") {
         full = format!("#/concept/{rest}");
         js::set_hash_quietly(&full, false);
     }
+    if let Some((key, path)) = article_target(&full) {
+        if SHOWN_ARTICLE.with(|s| s.borrow().as_deref() == Some(key.as_str())) {
+            let class = class_selected(ClassSelectedArgs {}).value;
+            if let Ok(list) = js::document().query_selector_all(&format!(".{class}")) {
+                for i in 0 .. list.length() {
+                    if let Some(el) = list.get(i).and_then(|n| n.dyn_into::<El>().ok()) {
+                        js::set_class(&el, &class, false);
+                    }
+                }
+            }
+            if let Some(el) = js::document().get_element_by_id(&format!("p-{path}")) {
+                js::set_class(&el, &class, true);
+                el.scroll_into_view();
+            }
+            return;
+        }
+    }
+    {
+        let old = js::PAGE_CLOSURES.with(|c| std::mem::take(&mut *c.borrow_mut()));
+        js::LAST_PAGE_CLOSURES.with(|c| *c.borrow_mut() = old);
+    }
+    let root = ROOT.with(|r| r.borrow().clone()).expect("root loaded");
     let (hash, choice) = match full.split_once('?') {
         Some((h, q)) => (h.to_string(), {
             let query: &str = q;
@@ -1591,8 +1623,7 @@ async fn route() {
                                         .into_iter()
                                         .map(|c| render(d, law_id, c, &pass_down, selected))
                                         .collect();
-                                let anchor_el = anchor.clone();
-                                let root = cont_statute_element(ContStatuteElementArgs {
+                                return cont_statute_element(ContStatuteElementArgs {
                                     status: status,
                                     id: id,
                                     button: button,
@@ -1608,25 +1639,6 @@ async fn route() {
                                     panel: panel,
                                     children: kids,
                                 }).root;
-                                if let (Some(a), Some(p)) = (anchor_el, &path) {
-                                    let (root2, href) = (root.clone(), law_href(law_id, Some(p)));
-                                    js::on(&a, "click", move |ev| {
-                                        ev.prevent_default();
-                                        ev.stop_propagation();
-                                        js::set_hash_quietly(&href, false);
-                                        let class = class_selected(ClassSelectedArgs {}).value;
-                                        if let Ok(list) = js::document().query_selector_all(&format!(".{class}")) {
-                                            for i in 0 .. list.length() {
-                                                if let Some(el) =
-                                                    list.get(i).and_then(|n| n.dyn_into::<El>().ok()) {
-                                                    js::set_class(&el, &class, false);
-                                                }
-                                            }
-                                        }
-                                        js::set_class(&root2, &class, true);
-                                    });
-                                }
-                                return root;
                             }
 
                             let mut out = vec![page_title(PageTitleArgs {
@@ -2075,6 +2087,7 @@ async fn route() {
     } else if search::FOCUS.with(|f| f.replace(false)) {
         js::focus_end(&state.input);
     }
+    SHOWN_ARTICLE.with(|s| *s.borrow_mut() = article_target(&full).map(|(key, _)| key));
     if let Some(target) =
         hash.rsplit('/').next().filter(|_| parts.first().map(String::as_str) == Some("law") && parts.len() >= 3) {
         let _ = target;
