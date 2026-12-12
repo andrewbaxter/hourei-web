@@ -27,6 +27,11 @@ thread_local!{
 
 const BATCH: usize = 20;
 
+pub(super) async fn cache() -> Option<web_sys::Cache> {
+    let storage = js::window().caches().ok()?;
+    return wasm_bindgen_futures::JsFuture::from(storage.open(&cache_name())).await.ok()?.dyn_into().ok();
+}
+
 pub(super) fn cache_name() -> String {
     let id = CONTENT.with(|c| c.borrow().as_ref().map(|(id, _)| id.clone())).unwrap_or_default();
     return format!("horei-search-{id}");
@@ -97,7 +102,7 @@ fn draw(ix: Rc<Index>, search: Rc<RefCell<Search>>, list: El, generation: u64) {
             search.borrow_mut().want += BATCH;
             let (ix, search, list) = (ix.clone(), search.clone(), l.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                match run(&ix, &search, generation).await {
+                match run(&ix, &search, || stale(generation)).await {
                     Ok(true) => draw(ix, search, list, generation),
                     Ok(false) => { },
                     Err(e) => {
@@ -147,7 +152,24 @@ pub(super) struct Index {
     docs_url: String,
     pages: RefCell<Pages>,
     postings_url: String,
-    root: Root,
+    pub(super) root: Root,
+}
+
+pub(super) async fn index(d: &Data) -> Result<Rc<Index>, JsValue> {
+    if let Some(ix) = d.search.borrow().as_ref() {
+        return Ok(ix.clone());
+    }
+    let text = js::fetch_text(&content_url(&format!("{}{}", d.dir, horei_search::ROOT))).await?;
+    let root = Root::from_json(&text).map_err(|e| JsValue::from_str(&e))?;
+    let ix = Rc::new(Index {
+        root: root,
+        pages: RefCell::new(Pages::default()),
+        postings_url: content_url(&format!("{}{}", d.dir, horei_search::POSTINGS)),
+        docs_url: content_url(&format!("{}{}", d.dir, horei_search::DOCS)),
+        cache: cache().await,
+    });
+    *d.search.borrow_mut() = Some(ix.clone());
+    return Ok(ix);
 }
 
 pub(super) struct PageState {
@@ -167,7 +189,7 @@ pub(super) fn param(query: &str, key: &str) -> Option<String> {
     });
 }
 
-async fn run(ix: &Index, search: &RefCell<Search>, generation: u64) -> Result<bool, JsValue> {
+pub(super) async fn run(ix: &Index, search: &RefCell<Search>, stale: impl Fn() -> bool) -> Result<bool, JsValue> {
     loop {
         let need = search.borrow_mut().step(&ix.root, &ix.pages.borrow());
         let Some(need) = need else {
@@ -186,7 +208,7 @@ async fn run(ix: &Index, search: &RefCell<Search>, generation: u64) -> Result<bo
                 futures_util::future::join_all(postings),
                 futures_util::future::join_all(docs),
             ).await;
-        if stale(generation) {
+        if stale() {
             return Ok(false);
         }
         let mut pages = ix.pages.borrow_mut();
@@ -212,26 +234,7 @@ pub(super) async fn show(q: String) {
         state.slot.set_inner_html("");
         state.slot.append_child(&note(&e)).unwrap();
     };
-    let ix: Result<Rc<Index>, JsValue> = async {
-        if let Some(ix) = d.search.borrow().as_ref() {
-            return Ok(ix.clone());
-        }
-        let text = js::fetch_text(&content_url(&format!("{}{}", d.dir, horei_search::ROOT))).await?;
-        let root = Root::from_json(&text).map_err(|e| JsValue::from_str(&e))?;
-        let ix = Rc::new(Index {
-            root: root,
-            pages: RefCell::new(Pages::default()),
-            postings_url: content_url(&format!("{}{}", d.dir, horei_search::POSTINGS)),
-            docs_url: content_url(&format!("{}{}", d.dir, horei_search::DOCS)),
-            cache: async {
-                let storage = js::window().caches().ok()?;
-                return wasm_bindgen_futures::JsFuture::from(storage.open(&cache_name())).await.ok()?.dyn_into().ok();
-            }.await,
-        });
-        *d.search.borrow_mut() = Some(ix.clone());
-        return Ok(ix);
-    }.await;
-    let ix = match ix {
+    let ix = match index(&d).await {
         Ok(ix) => ix,
         Err(e) => {
             if !stale(generation) {
@@ -279,7 +282,7 @@ pub(super) async fn show(q: String) {
     let names = Rc::new(RefCell::new(Search::new(&ix.root, Kind::Names, &q, range, BATCH)));
     let in_text = Rc::new(RefCell::new(Search::new(&ix.root, Kind::Text, &q, range, BATCH)));
     for s in [&names, &in_text] {
-        match run(&ix, s, generation).await {
+        match run(&ix, s, || stale(generation)).await {
             Ok(true) => { },
             Ok(false) => return,
             Err(e) => {

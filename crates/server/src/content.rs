@@ -6,18 +6,23 @@ use {
         Context,
         Result,
     },
-    crate::mcp::Service,
     horei_api::Export,
+    horei_eval::Facts,
     horei_site::{
         publish::{
             Manifest,
+            content_key,
             self,
         },
         store::Store,
     },
     serde::Serialize,
+    serde_json::Value as Json,
     std::{
-        collections::BTreeMap,
+        collections::{
+            BTreeMap,
+            HashMap,
+        },
         sync::{
             Arc,
             Mutex,
@@ -26,17 +31,68 @@ use {
     },
 };
 
+struct Cache {
+    budget: usize,
+    state: Mutex<CacheState>,
+}
+
+impl Cache {
+    fn get(&self, k: &CacheKey) -> Option<Arc<Vec<u8>>> {
+        let mut s = self.state.lock().expect("cache lock");
+        s.tick += 1;
+        let tick = s.tick;
+        let e = s.entries.get_mut(k)?;
+        e.1 = tick;
+        return Some(e.0.clone());
+    }
+
+    fn put(&self, k: CacheKey, v: Arc<Vec<u8>>) {
+        if v.len() > self.budget / 4 {
+            return;
+        }
+        let mut s = self.state.lock().expect("cache lock");
+        s.tick += 1;
+        let tick = s.tick;
+        s.size += v.len();
+        if let Some((old, _)) = s.entries.insert(k, (v, tick)) {
+            s.size -= old.len();
+        }
+        while s.size > self.budget {
+            let Some(oldest) = s.entries.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            if let Some((gone, _)) = s.entries.remove(&oldest) {
+                s.size -= gone.len();
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CacheKey {
+    gzip: bool,
+    key: String,
+    range: Option<(u64, u64)>,
+}
+
+#[derive(Default)]
+struct CacheState {
+    entries: HashMap<CacheKey, (Arc<Vec<u8>>, u64)>,
+    size: usize,
+    tick: u64,
+}
+
 pub struct Content {
     current: RwLock<Option<Arc<Version>>>,
-    recent: Mutex<Vec<Arc<Version>>>,
+    pub files: Files,
     status: RwLock<Status>,
-    pub store: Store,
 }
 
 impl Content {
     async fn check(&self) -> Result<Outcome> {
-        let Some((latest, _)) = publish::latest(&self.store).await? else {
-            return Ok(Outcome::Refused(format!("nothing is published in {} yet", self.store.describe())));
+        let store = &self.files.store;
+        let Some((latest, _)) = publish::latest(store).await? else {
+            return Ok(Outcome::Refused(format!("nothing is published in {} yet", store.describe())));
         };
         let shown = self.current().map(|v| v.manifest.id.clone());
         let candidates: Vec<String> =
@@ -54,57 +110,67 @@ impl Content {
             let manifest = if i == 0 {
                 Some(latest.clone())
             } else {
-                publish::version_manifest(&self.store, id).await?
+                publish::version_manifest(store, id).await?
             };
             let Some(manifest) = manifest else {
                 skipped.push(format!("version {id} has no manifest of its own"));
                 continue;
             };
             if let Some(why) = manifest.unreadable() {
-                skipped.push(format!("{why}; a deploy of hourei-web built against the newer hourei can show it"));
+                skipped.push(format!("{why}; a deploy of hourei-web built against the matching hourei can show it"));
                 continue;
             }
-            let files = publish::fetch(&self.store, &manifest).await?;
-            let loaded: Result<Version> = (|| {
-                let service: Result<Service> = (|| {
-                    let full = Export::from_json(crate::mcp::text(&files, "corpus.json")?).context("corpus.json")?;
-                    let base = Export {
-                        views: Vec::new(),
-                        conflicts: Vec::new(),
-                        ..full.clone()
-                    };
-                    let mut service = Service::state(base, &files, "")?;
-                    for v in &full.views {
-                        let export = full.view(&v.id).with_context(|| format!("view {} of corpus.json", v.id))?;
-                        service
-                            .views
-                            .insert(v.id.clone(), Service::state(export, &files, &format!("view/{}/", v.id))?);
-                    }
-                    service.full = full;
-                    return Ok(service);
-                })();
-                let service = service.with_context(|| format!("content version {} is unusable", manifest.id))?;
-                let files = files.into_iter().map(|(path, bytes)| {
-                    let gzip = (bytes.len() > 1024).then(|| {
-                        use std::io::Write;
-
-                        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-                        e.write_all(&bytes).expect("writing to memory");
-                        return e.finish().expect("writing to memory");
-                    }).filter(|g| g.len() < bytes.len() / 10 * 9);
-                    let etag = crate::http::etag_of(&bytes);
-                    return (path, File {
-                        bytes: bytes,
-                        gzip: gzip,
-                        etag: etag,
+            let loaded: Result<Version> = async {
+                let text = async |file: &str| -> Result<String> {
+                    let bytes =
+                        self
+                            .files
+                            .whole(&content_key(id, file), false)
+                            .await?
+                            .with_context(
+                                || format!("{file} is missing (version {id} is incomplete or was pruned)"),
+                            )?;
+                    return String::from_utf8(bytes.to_vec()).with_context(|| format!("{file} is not UTF-8"));
+                };
+                let outline =
+                    Export::from_json(
+                        &text(horei_site::generate::OUTLINE).await?,
+                    ).context(horei_site::generate::OUTLINE)?;
+                let mut dirs = BTreeMap::new();
+                let prefixes =
+                    std::iter::once(String::new()).chain(outline.views.iter().map(|v| format!("view/{}/", v.id)));
+                for prefix in prefixes {
+                    let path = |file: &str| format!("{prefix}{file}");
+                    let index =
+                        serde_json::from_str(
+                            &text(&path("index.json")).await?,
+                        ).with_context(|| format!("{} is not JSON", path("index.json")))?;
+                    let decls =
+                        horei_search::decls::Root::from_json(
+                            &text(&path(horei_search::decls::ROOT)).await?,
+                        ).map_err(anyhow::Error::msg)?;
+                    let search =
+                        horei_search::Root::from_json(
+                            &text(&path(horei_search::ROOT)).await?,
+                        ).map_err(anyhow::Error::msg)?;
+                    let facts =
+                        horei_search::decls::facts_from_json(
+                            &text(&path(horei_search::decls::FACTS)).await?,
+                        ).map_err(anyhow::Error::msg)?;
+                    dirs.insert(prefix.clone(), Dir {
+                        prefix: prefix,
+                        index: index,
+                        decls: decls,
+                        search: search,
+                        facts: facts,
                     });
-                }).collect();
+                }
                 return Ok(Version {
                     manifest: manifest,
-                    files: files,
-                    service: Arc::new(service),
+                    outline: outline,
+                    dirs: dirs,
                 });
-            })();
+            }.await;
             let version = match loaded {
                 Ok(v) => Arc::new(v),
                 Err(e) => {
@@ -118,15 +184,12 @@ impl Content {
                 version.manifest.source,
                 version.manifest.published
             );
-            *self.current.write().expect("content lock") = Some(version.clone());
-            let mut recent = self.recent.lock().expect("recent lock");
-            recent.insert(0, version);
-            recent.truncate(3usize);
+            *self.current.write().expect("content lock") = Some(version);
             return Ok(Outcome::Loaded(note(&skipped)));
         }
         return Ok(
             Outcome::Refused(
-                format!("no published version in {} can be shown: {}", self.store.describe(), skipped.join("; ")),
+                format!("no published version in {} can be shown: {}", store.describe(), skipped.join("; ")),
             ),
         );
     }
@@ -137,9 +200,15 @@ impl Content {
 
     pub fn new(store: Store) -> Content {
         return Content {
-            store: store,
+            files: Files {
+                store: store,
+                cache: Cache {
+                    budget: 32 << 20,
+                    state: Mutex::new(CacheState::default()),
+                },
+                tool_calls: tokio::sync::Semaphore::new(4),
+            },
             current: RwLock::new(None),
-            recent: Mutex::new(Vec::new()),
             status: RwLock::new(Status::default()),
         };
     }
@@ -161,7 +230,7 @@ impl Content {
                 status.error = Some(why.clone());
             },
             Err(e) => {
-                let why = format!("reading {}: {e:#}", self.store.describe());
+                let why = format!("reading {}: {e:#}", self.files.store.describe());
                 eprintln!("content: {why}");
                 status.error = Some(why);
             },
@@ -181,8 +250,10 @@ impl Content {
     }
 
     pub async fn start(&self) -> Result<()> {
-        self.store.check_readable().await?;
-        let outcome = self.check().await;
+        let outcome = match self.files.store.check_readable().await {
+            Ok(()) => self.check().await,
+            Err(e) => Err(e),
+        };
         self.record(&outcome);
         return outcome.map(|_| ());
     }
@@ -190,16 +261,68 @@ impl Content {
     pub fn status(&self) -> Status {
         return self.status.read().expect("status lock").clone();
     }
-
-    pub fn version(&self, id: &str) -> Option<Arc<Version>> {
-        return self.recent.lock().expect("recent lock").iter().find(|v| v.manifest.id == id).cloned();
-    }
 }
 
-pub struct File {
-    pub bytes: Vec<u8>,
-    pub etag: String,
-    pub gzip: Option<Vec<u8>>,
+pub struct Dir {
+    pub decls: horei_search::decls::Root,
+    pub facts: Facts,
+    pub index: Json,
+    pub prefix: String,
+    pub search: horei_search::Root,
+}
+
+pub struct Files {
+    cache: Cache,
+    pub store: Store,
+    pub tool_calls: tokio::sync::Semaphore,
+}
+
+impl Files {
+    pub async fn range(&self, key: &str, start: u64, end: u64) -> Result<Option<Arc<Vec<u8>>>> {
+        let k = CacheKey {
+            key: key.to_string(),
+            range: Some((start, end)),
+            gzip: false,
+        };
+        if let Some(hit) = self.cache.get(&k) {
+            return Ok(Some(hit));
+        }
+        let Some(bytes) = self.store.get_range(key, start, end).await? else {
+            return Ok(None);
+        };
+        let bytes = Arc::new(bytes);
+        self.cache.put(k, bytes.clone());
+        return Ok(Some(bytes));
+    }
+
+    pub async fn whole(&self, key: &str, gzip: bool) -> Result<Option<Arc<Vec<u8>>>> {
+        let k = CacheKey {
+            key: key.to_string(),
+            range: None,
+            gzip: gzip,
+        };
+        if let Some(hit) = self.cache.get(&k) {
+            return Ok(Some(hit));
+        }
+        let bytes = if gzip {
+            let Some(plain) = Box::pin(self.whole(key, false)).await? else {
+                return Ok(None);
+            };
+
+            use std::io::Write;
+
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(&plain).expect("writing to memory");
+            Arc::new(e.finish().expect("writing to memory"))
+        } else {
+            let Some((plain, _)) = self.store.get(key).await? else {
+                return Ok(None);
+            };
+            Arc::new(plain)
+        };
+        self.cache.put(k, bytes.clone());
+        return Ok(Some(bytes));
+    }
 }
 
 enum Outcome {
@@ -221,7 +344,17 @@ pub struct Status {
 }
 
 pub struct Version {
-    pub files: BTreeMap<String, File>,
+    pub dirs: BTreeMap<String, Dir>,
     pub manifest: Manifest,
-    pub service: Arc<Service>,
+    pub outline: Export,
+}
+
+impl Version {
+    pub fn base(&self) -> &Dir {
+        return &self.dirs[""];
+    }
+
+    pub fn key(&self, file: &str) -> String {
+        return content_key(&self.manifest.id, file);
+    }
 }

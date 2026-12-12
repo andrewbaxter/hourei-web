@@ -3,7 +3,11 @@ mod tests;
 
 use {
     crate::content::Content,
-    horei_site::publish::content_key,
+    horei_site::publish::{
+        Manifest,
+        content_key,
+        manifest_key,
+    },
     http::{
         Response,
         StatusCode,
@@ -105,83 +109,109 @@ impl ContentFiles {
         if id.is_empty() || Path::new(file).components().any(|c| !matches!(c, Component::Normal(_))) {
             return status(StatusCode::NOT_FOUND);
         }
-        if let Some(v) = self.0.version(id) {
-            let Some(f) = v.files.get(file) else {
-                return status(StatusCode::NOT_FOUND);
-            };
-            let identity = || {
-                return Response::builder()
-                    .header(header::CACHE_CONTROL, IMMUTABLE)
-                    .header(header::ETAG, &f.etag)
-                    .header(header::CONTENT_TYPE, content_type(Path::new(file)));
-            };
-            if let Some(r) = ranged(method, headers, &f.bytes, identity) {
-                return r;
-            }
-            let gzip = f.gzip.as_ref().filter(|_| {
-                return accepted_encodings(headers).iter().any(|(_, enc)| *enc == "gzip");
-            });
-            let etag = if gzip.is_some() {
-                format!("{}-gz\"", f.etag.trim_end_matches('"'))
-            } else {
-                f.etag.clone()
-            };
-            let mut r =
-                Response::builder()
-                    .header(header::CACHE_CONTROL, IMMUTABLE)
-                    .header(header::ACCEPT_RANGES, "bytes")
-                    .header(header::ETAG, &etag)
-                    .header(header::VARY, "Accept-Encoding")
-                    .header(header::CONTENT_TYPE, content_type(Path::new(file)));
-            if etag_matches(headers, &etag) {
-                return r.status(StatusCode::NOT_MODIFIED).body(body_empty()).unwrap();
-            }
-            let bytes = match gzip {
-                Some(g) => {
-                    r = r.header(header::CONTENT_ENCODING, "gzip");
-                    g
+        let bad_gateway = |why: String| {
+            eprintln!("content: {why}");
+            return Response::builder()
+                .status(StatusCode::BAD_GATEWAY)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(body_full(why.into_bytes()))
+                .unwrap();
+        };
+        let manifest = match self.0.current().filter(|v| v.manifest.id == id) {
+            Some(v) => v.manifest.clone(),
+            None => match self.0.files.whole(&manifest_key(id), false).await {
+                Ok(Some(bytes)) => match serde_json::from_slice::<Manifest>(&bytes) {
+                    Ok(m) => m,
+                    Err(e) => return bad_gateway(format!("reading content {id}: manifest: {e}")),
                 },
-                None => &f.bytes,
-            };
-            r = r.status(StatusCode::OK).header(header::CONTENT_LENGTH, bytes.len());
-            return r.body(if method == http::Method::HEAD {
-                body_empty()
-            } else {
-                body_full(bytes.clone())
-            }).unwrap();
-        }
-        return match self.0.store.get(&content_key(id, file)).await.map(|got| got.map(|(b, _)| b)) {
-            Ok(Some(bytes)) => {
-                let identity = || {
-                    return Response::builder()
-                        .header(header::CACHE_CONTROL, IMMUTABLE)
-                        .header(header::CONTENT_TYPE, content_type(Path::new(file)));
-                };
-                if let Some(r) = ranged(method, headers, &bytes, identity) {
-                    return r;
-                }
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CACHE_CONTROL, IMMUTABLE)
-                    .header(header::CONTENT_TYPE, content_type(Path::new(file)))
-                    .body(if method == http::Method::HEAD {
-                        body_empty()
-                    } else {
-                        body_full(bytes)
-                    })
-                    .unwrap()
-            },
-            Ok(None) => status(StatusCode::NOT_FOUND),
-            Err(e) => {
-                let why = format!("reading content {id}/{file}: {e:#}");
-                eprintln!("content: {why}");
-                Response::builder()
-                    .status(StatusCode::BAD_GATEWAY)
-                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                    .body(body_full(why.into_bytes()))
-                    .unwrap()
+                Ok(None) => return status(StatusCode::NOT_FOUND),
+                Err(e) => return bad_gateway(format!("reading content {id}: {e:#}")),
             },
         };
+        let Some(&total) = manifest.sizes.get(file) else {
+            return status(StatusCode::NOT_FOUND);
+        };
+        let key = content_key(id, file);
+        let etag = etag_of(key.as_bytes());
+        let ctype = content_type(Path::new(file));
+        let fetched = |got: anyhow::Result<Option<Arc<Vec<u8>>>>| {
+            return match got {
+                Ok(Some(bytes)) => Ok(bytes),
+                Ok(None) => Err(format!("reading content {id}/{file}: missing from the store")),
+                Err(e) => Err(format!("reading content {id}/{file}: {e:#}")),
+            };
+        };
+        if let Some(spec) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+            match parse_ranges(spec, total) {
+                Ok(rs) if rs.len() == 1 => {
+                    let (start, end) = rs[0];
+                    let r =
+                        Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(header::CACHE_CONTROL, IMMUTABLE)
+                            .header(header::ETAG, &etag)
+                            .header(header::CONTENT_TYPE, ctype)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", end - 1))
+                            .header(header::CONTENT_LENGTH, end - start);
+                    if *method == http::Method::HEAD {
+                        return r.body(body_empty()).unwrap();
+                    }
+                    return match fetched(self.0.files.range(&key, start, end).await) {
+                        Ok(bytes) => r.body(body_full(bytes.to_vec())).unwrap(),
+                        Err(why) => bad_gateway(why),
+                    };
+                },
+                Ok(_) | Err(RangeError::Invalid(_)) => { },
+                Err(RangeError::Unsatisfiable) => return response_416(total),
+            }
+        }
+        let gzip =
+            total > 1024 && ctype == "application/json" &&
+                accepted_encodings(headers).iter().any(|(_, enc)| *enc == "gzip");
+        let etag = if gzip {
+            format!("{}-gz\"", etag.trim_end_matches('"'))
+        } else {
+            etag
+        };
+        let r =
+            Response::builder()
+                .header(header::CACHE_CONTROL, IMMUTABLE)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::ETAG, &etag)
+                .header(header::VARY, "Accept-Encoding")
+                .header(header::CONTENT_TYPE, ctype);
+        if etag_matches(headers, &etag) {
+            return r.status(StatusCode::NOT_MODIFIED).body(body_empty()).unwrap();
+        }
+        if *method == http::Method::HEAD {
+            return r.status(StatusCode::OK).header(header::CONTENT_LENGTH, total).body(body_empty()).unwrap();
+        }
+        if total > 16 << 20 {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(
+                    body_full(format!("{file} is read by range (Range: bytes=…); it has {total} bytes").into_bytes()),
+                )
+                .unwrap();
+        }
+        let body = match fetched(self.0.files.whole(&key, gzip).await) {
+            Ok(b) => b,
+            Err(why) => return bad_gateway(why),
+        };
+        let r = if gzip {
+            r.header(header::CONTENT_ENCODING, "gzip")
+        } else {
+            r
+        };
+        return r
+            .status(StatusCode::OK)
+            .header(header::CONTENT_LENGTH, body.len())
+            .body(body_full(body.to_vec()))
+            .unwrap();
     }
 }
 
@@ -265,57 +295,43 @@ impl Handler<Body> for Mcp {
                 .body(body_json(r))
                 .unwrap();
         };
-        let service = &version.service;
-        let replies: Vec<serde_json::Value> = match &msg {
+        let service = crate::mcp::Service {
+            files: &self.0.files,
+            version: &version,
+        };
+        let replies: Vec<Box<serde_json::value::RawValue>> = match &msg {
             serde_json::Value::Array(batch) => {
-                batch.iter().filter_map(|m| service.handle(m)).collect()
+                let mut out = Vec::new();
+                for m in batch {
+                    out.extend(service.handle(m).await);
+                }
+                out
             },
-            m => service.handle(m).into_iter().collect(),
+            m => service.handle(m).await.into_iter().collect(),
         };
         if replies.is_empty() {
             return status(StatusCode::ACCEPTED);
         }
         let body = if msg.is_array() {
-            serde_json::Value::Array(replies)
+            let mut body = b"[".to_vec();
+            for (i, r) in replies.iter().enumerate() {
+                if i > 0 {
+                    body.push(b',');
+                }
+                body.extend_from_slice(r.get().as_bytes());
+            }
+            body.push(b']');
+            body
         } else {
-            replies.into_iter().next().unwrap()
+            replies[0].get().as_bytes().to_vec()
         };
         Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .body(body_json(body))
+            .body(body_full(body))
             .unwrap()
     }
-}
-
-fn ranged(
-    method: &http::Method,
-    headers: &http::HeaderMap,
-    bytes: &[u8],
-    builder: impl FnOnce() -> http::response::Builder,
-) -> Option<Response<Body>> {
-    let spec = headers.get(header::RANGE)?.to_str().ok()?;
-    let total = bytes.len() as u64;
-    let (start, end) = match parse_ranges(spec, total) {
-        Ok(rs) if rs.len() == 1 => rs[0],
-        Ok(_) | Err(RangeError::Invalid(_)) => return None,
-        Err(RangeError::Unsatisfiable) => return Some(response_416(total)),
-    };
-    let part = &bytes[start as usize .. end as usize];
-    return Some(
-        builder()
-            .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::ACCEPT_RANGES, "bytes")
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", end - 1))
-            .header(header::CONTENT_LENGTH, part.len())
-            .body(if *method == http::Method::HEAD {
-                body_empty()
-            } else {
-                body_full(part.to_vec())
-            })
-            .unwrap(),
-    );
 }
 
 pub struct Static {

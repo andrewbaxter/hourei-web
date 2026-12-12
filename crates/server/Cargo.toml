@@ -15,10 +15,10 @@ horei-eval = { path = "../../laws/crates/eval" }
 horei-site = { path = "../../laws/crates/site" }
 horei-search = { path = "../../laws/crates/search" }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 anyhow = { workspace = true }
 aargvark = "0.13"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-std", "io-util", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-std", "io-util", "sync", "time"] }
 htwrap = "0.18"
 loga = "0.5"
 http = "1"
@@ -27,6 +27,7 @@ hyper = { version = "1", features = ["server", "http1", "http2"] }
 sha2 = "0.11"
 flate2 = "1"
 percent-encoding = "2"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

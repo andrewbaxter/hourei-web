@@ -1,123 +1,28 @@
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn files() -> BTreeMap<String, Vec<u8>> {
-        let law = json!({
-            "law_id": "L1",
-            "title": "銀行法",
-            "law_num": "",
-            "revision_id": "r",
-            "root": {
-                "tag": "LawBody",
-                "title": "銀行法",
-                "children":[{
-                    "tag": "Article",
-                    "path": "1",
-                    "title": "第一条",
-                    "caption": "（目的）",
-                    "children":[{
-                        "tag": "Paragraph",
-                        "path": "1/1",
-                        "text": "この法律は、銀行の業務の公共性にかんがみ、信用を維持する。"
-                    }]
-                }, {
-                    "tag": "Article",
-                    "path": "2",
-                    "title": "第二条",
-                    "caption": "（定義等）",
-                    "children":[{
-                        "tag": "Paragraph",
-                        "path": "2/1",
-                        "text": "この法律において「銀行」とは、内閣総理大臣の免許を受けた者をいう。"
-                    }]
-                },]
-            }
-        });
-        let export = Export::default();
-        let ix = horei_search::write::build(std::slice::from_ref(&law), &export);
-        let mut files = BTreeMap::new();
-        files.insert("index.json".to_string(), b"{}".to_vec());
-        files.insert("law/L1.json".to_string(), serde_json::to_vec(&law).unwrap());
-        files.insert(horei_search::ROOT.to_string(), serde_json::to_vec(&ix.root).unwrap());
-        files.insert(horei_search::POSTINGS.to_string(), ix.postings);
-        files.insert(horei_search::DOCS.to_string(), ix.docs);
-        return files;
-    }
-
-    fn search(s: &Service, args: Json) -> Json {
-        let r = s.handle(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "search",
-                "arguments": args
-            }
-        })).unwrap();
-        return r["result"]["structuredContent"].clone();
-    }
-
-    #[test]
-    fn search_uses_the_index_within_a_scope() {
-        let s = Service::state(Export::default(), &files(), "").unwrap();
-        let hits = search(&s, json!({
-            "query": "第2条"
-        }));
-        assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
-        assert_eq!(hits[0]["path"], "2");
-        assert_eq!(hits[0]["match"], "name");
-        let hits = search(&s, json!({
-            "query": "この法律"
-        }));
-        assert_eq!(hits.as_array().unwrap().len(), 2, "{hits}");
-        let hits = search(&s, json!({
-            "query": "この法律",
-            "law_id": "L1",
-            "path": "2"
-        }));
-        assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
-        assert_eq!(hits[0]["path"], "2/1");
-        assert_eq!(hits[0]["context"], "銀行法 › 第二条　（定義等）");
-        let mut f = files();
-        f.retain(|k, _| !k.starts_with("search/"));
-        let s = Service::state(Export::default(), &f, "").unwrap();
-        assert_eq!(search(&s, json!({
-            "query": "免許"
-        })).as_array().unwrap().len(), 1);
-        let r = s.handle(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "search",
-                "arguments": {
-                    "query": "免許",
-                    "law_id": "L1"
-                }
-            }
-        })).unwrap();
-        assert_eq!(r["result"]["isError"], true);
-    }
-}
+mod tests;
 
 use {
-    anyhow::{
-        Context,
-        Result,
+    crate::content::{
+        Dir,
+        Files,
+        Version,
     },
     horei_api::{
         Decl,
-        Export,
         Value,
     },
     horei_eval::Interpreter,
+    horei_search::decls::Loaded,
     serde::Serialize,
     serde_json::{
         Value as Json,
         json,
+        value::RawValue,
     },
-    std::collections::BTreeMap,
+    std::{
+        collections::BTreeMap,
+        sync::Arc,
+    },
 };
 
 const INPUT_FORMAT: &str =
@@ -132,6 +37,8 @@ answers: a question about a corporation's officers is not asked before it is kno
 Unknown means more information is needed: never treat it as false, zero or none. A top-level none is a \
 known absence of a result (N/A) when the function's legal definition specifies that meaning. Qualify \
 N/A as being under the selected encoded rules, especially when relevant law is not encoded yet.";
+const RULES_MAX: u64 = 1000;
+const RULES_PAGE: u64 = 200;
 
 fn err(code: i64, message: impl ToString) -> Json {
     json!({
@@ -140,24 +47,43 @@ fn err(code: i64, message: impl ToString) -> Json {
     })
 }
 
-struct SearchIndex {
-    docs: Vec<u8>,
-    postings: Vec<u8>,
-    root: horei_search::Root,
+fn has_law(dir: &Dir, law_id: &str) -> bool {
+    return dir
+        .index
+        .get("instruments")
+        .and_then(|i| i.as_array())
+        .is_some_and(|a| a.iter().any(|i| i.get("law_id").and_then(|x| x.as_str()) == Some(law_id)));
 }
 
-pub struct Service {
-    export: Export,
-    pub full: Export,
-    index: Json,
-    laws: BTreeMap<String, Json>,
-    search: Option<SearchIndex>,
-    used_by: BTreeMap<String, Vec<String>>,
-    pub views: BTreeMap<String, Service>,
+fn raw(v: Json) -> std::result::Result<Box<RawValue>, Json> {
+    return Ok(serde_json::value::to_raw_value(&v).expect("JSON serializes"));
 }
 
-impl Service {
-    pub fn handle(&self, msg: &Json) -> Option<Json> {
+pub struct Service<'a> {
+    pub files: &'a Files,
+    pub version: &'a Version,
+}
+
+impl Service<'_> {
+    async fn decls(&self, dir: &Dir, names: &[&str], closure: bool) -> Result<Loaded, String> {
+        let key = self.version.key(&format!("{}{}", dir.prefix, horei_search::decls::PAGES));
+        let mut loaded = Loaded::default();
+        loop {
+            let missing = loaded.missing(&dir.decls, names, closure);
+            if missing.is_empty() {
+                return Ok(loaded);
+            }
+            let fetched = futures_util::future::try_join_all(missing.iter().map(|&p| {
+                let (a, b) = dir.decls.range(p);
+                return self.range(&key, a, b);
+            })).await?;
+            for (p, bytes) in missing.into_iter().zip(fetched) {
+                loaded.add(p, &bytes)?;
+            }
+        }
+    }
+
+    pub async fn handle(&self, msg: &Json) -> Option<Box<RawValue>> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or(json!({ }));
@@ -165,8 +91,8 @@ impl Service {
             return None;
         }
         let id = id?;
-        let result = match method {
-            "initialize" => Ok(json!({
+        let result: std::result::Result<Box<RawValue>, Json> = match method {
+            "initialize" => raw(json!({
                 "protocolVersion": params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("2025-06-18"),
                 "capabilities": {
                     "tools": {
@@ -180,7 +106,7 @@ impl Service {
                 },
                 "instructions": "Japanese law encoded in Lean 4. Use search/get_provision for statute text with citation paths, get_declaration for the Lean, get_form + evaluate to run a rule, asking the user for the inputs evaluate lists under `next`; every answer should cite law_id and path. Tools answer from the law in force today; list_views gives the amendments and bills the corpus has, and every tool takes `at` (a date) or `bills` to answer from another state of the law. Say which state an answer is from when it is not today's."
             })),
-            "ping" => Ok(json!({ })),
+            "ping" => raw(json!({ })),
             "tools/list" => {
                 let tools: Vec<Tool> = vec![Tool {
                     name: "list_laws",
@@ -200,10 +126,23 @@ impl Service {
                     }),
                 }, Tool {
                     name: "list_rules",
-                    description: "Rules that can be evaluated: name, provision cited, term and translations.",
+                    description: "Rules that can be evaluated: name, provision cited, term and translations. There are many: give law_id to list one law's, and page with offset and limit; `total` is how many match.",
                     input_schema: json!({
                         "type": "object",
                         "properties": {
+                            "law_id": {
+                                "type": "string",
+                                "description": "Only rules citing this law"
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "default": 0
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "default": RULES_PAGE,
+                                "maximum": RULES_MAX
+                            }
                         }
                     }),
                 }, Tool {
@@ -291,7 +230,7 @@ impl Service {
                         }
                     }),
                 }];
-                Ok(json!({
+                raw(json!({
                     "tools": tools.iter().map(|t| {
                         let mut t: Json = json!(t);
                         if t["name"] == "list_views" {
@@ -315,9 +254,12 @@ impl Service {
                 }))
             },
             "tools/call" => 'call: {
+                let _permit =
+                    self.files.tool_calls.acquire().await.expect("the tool-call semaphore is never closed");
                 let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({ }));
-                let selected: std::result::Result<&Service, String> = 'select: {
+                let outline = &self.version.outline;
+                let selected: std::result::Result<&Dir, String> = 'select: {
                     let args: &Json = &args;
                     let bills: Vec<&str> =
                         args
@@ -325,7 +267,7 @@ impl Service {
                             .and_then(|b| b.as_array())
                             .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
                             .unwrap_or_default();
-                    let id = match self.full.with_bills(&bills) {
+                    let id = match outline.with_bills(&bills) {
                         horei_api::Selection::View(v) => Some(v.id.as_str()),
                         horei_api::Selection::Conflict(c) => {
                             break 'select Err(
@@ -342,18 +284,19 @@ impl Service {
                         horei_api::Selection::Enacted => {
                             let date =
                                 args.get("at").and_then(|a| a.as_str()).map(String::from).unwrap_or_else(today);
-                            self.full.in_force(&date).map(|v| v.id.as_str())
+                            outline.in_force(&date).map(|v| v.id.as_str())
                         },
                     };
-                    break 'select Ok(match id {
-                        Some(id) => self.views.get(id).unwrap_or(self),
-                        None => self,
-                    });
+                    break 'select Ok(
+                        id
+                            .and_then(|id| self.version.dirs.get(&format!("view/{id}/")))
+                            .unwrap_or_else(|| self.version.base()),
+                    );
                 };
-                let state = match selected {
+                let dir = match selected {
                     Ok(s) => s,
                     Err(e) => {
-                        break 'call Ok(json!({
+                        break 'call raw(json!({
                             "content":[{
                                 "type": "text",
                                 "text": e
@@ -362,70 +305,116 @@ impl Service {
                         }));
                     },
                 };
-                let out = match name {
-                    "list_views" => Ok({
-                        let view = |v: &horei_api::View| {
-                            json!({
-                                "id": v.id,
-                                "title": v.title,
-                                "source": v.source,
-                                "date": v.date,
-                                "combines": v.combines,
-                                "changed": v.decls.iter().map(|d| &d.name).collect::< Vec < _ >>(),
-                                "removed": v.removed
-                            })
+                let out: std::result::Result<Box<RawValue>, String> = match name {
+                    "get_form" => 'get_form: {
+                        let rule = args.get("rule").and_then(|q| q.as_str()).unwrap_or("");
+                        let loaded = match self.decls(dir, &[rule], true).await {
+                            Ok(l) => l,
+                            Err(e) => break 'get_form Err(e),
                         };
-                        let today = today();
-                        json!({
-                            "today": today,
-                            "in_force_today": self.full.in_force(&today).map(|v| &v.id),
-                            "amendments": self.full.views.iter(
-                            ).filter(|v| !v.is_pending()).map(view).collect::< Vec < _ >>(),
-                            "bills": self.full.bills().map(view).collect::< Vec < _ >>(),
-                            "combinations": self.full.views.iter(
-                            ).filter(|v| !v.combines.is_empty()).map(view).collect::< Vec < _ >>(),
-                            "conflicts": self.full.conflicts,
-                        })
-                    }),
-                    "list_laws" => 'list_laws: {
-                        if let Some(i) = state.index.get("instruments") {
-                            break 'list_laws Ok(i.clone());
-                        }
-                        break 'list_laws Ok(json!(state.export.instruments));
+                        let closure = match loaded.closure(&dir.decls, &[rule]) {
+                            Ok(c) => c,
+                            Err(e) => break 'get_form Err(e),
+                        };
+                        Interpreter::with_decls(closure, &dir.facts)
+                            .form(rule)
+                            .map(|f| serde_json::value::to_raw_value(&f).expect("results serialize"))
+                            .map_err(|e| e.to_string())
                     },
-                    "list_rules" => Ok(
-                        json!(
-                            state
-                                .export
-                                .decls
-                                .iter()
-                                .filter(|d| matches!(d.ir, Some(Decl::Function { .. })))
-                                .map(|d| json!({
-                                    "name": d.name,
-                                    "provision": d.provision.as_ref().map(|p| json!({
-                                        "law_id": p.instrument.law_id,
-                                        "path": p.path()
-                                    })),
-                                    "term": d.term,
-                                    "doc": d.doc
-                                }))
-                                .collect::<Vec<_>>()
-                        ),
-                    ),
-                    "search" => 'search: {
-                        let query: &str = args.get("query").and_then(|q| q.as_str()).unwrap_or("");
-                        let law_id = args.get("law_id").and_then(|q| q.as_str());
-                        let path = args.get("path").and_then(|q| q.as_str());
-                        let limit: usize = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
-                        if let Some(ix) = &state.search {
+                    "evaluate" => 'evaluate: {
+                        let rule = args.get("rule").and_then(|q| q.as_str()).unwrap_or("");
+                        let inputs: BTreeMap<String, Value> =
+                            match serde_json::from_value(args.get("inputs").cloned().unwrap_or(json!({ }))) {
+                                Ok(i) => i,
+                                Err(e) => break 'evaluate Err(format!("inputs: {e}. {INPUT_FORMAT}")),
+                            };
+                        let loaded = match self.decls(dir, &[rule], true).await {
+                            Ok(l) => l,
+                            Err(e) => break 'evaluate Err(e),
+                        };
+                        let closure = match loaded.closure(&dir.decls, &[rule]) {
+                            Ok(c) => c,
+                            Err(e) => break 'evaluate Err(e),
+                        };
+                        Interpreter::with_decls(closure, &dir.facts)
+                            .evaluate(rule, &inputs)
+                            .map(|r| serde_json::value::to_raw_value(&r).expect("results serialize"))
+                            .map_err(|e| e.to_string())
+                    },
+                    _ => match name {
+                        "list_views" => Ok({
+                            let mut changed: BTreeMap<&str, &Json> = BTreeMap::new();
+                            for v in self
+                                .version
+                                .base()
+                                .index
+                                .get("views")
+                                .and_then(|v| v.as_array())
+                                .into_iter()
+                                .flatten() {
+                                if let (Some(id), Some(names)) =
+                                    (v.get("id").and_then(|i| i.as_str()), v.get("changed_decls")) {
+                                    changed.insert(id, names);
+                                }
+                            }
+                            let view = |v: &horei_api::View| {
+                                json!({
+                                    "id": v.id,
+                                    "title": v.title,
+                                    "source": v.source,
+                                    "date": v.date,
+                                    "combines": v.combines,
+                                    "changed": changed.get(v.id.as_str()),
+                                    "removed": v.removed
+                                })
+                            };
+                            let today = today();
+                            json!({
+                                "today": today,
+                                "in_force_today": outline.in_force(&today).map(|v| &v.id),
+                                "amendments": outline.views.iter(
+                                ).filter(|v| !v.is_pending()).map(view).collect::< Vec < _ >>(),
+                                "bills": outline.bills().map(view).collect::< Vec < _ >>(),
+                                "combinations": outline.views.iter(
+                                ).filter(|v| !v.combines.is_empty()).map(view).collect::< Vec < _ >>(),
+                                "conflicts": outline.conflicts,
+                            })
+                        }),
+                        "list_laws" => Ok(dir.index.get("instruments").cloned().unwrap_or_else(|| json!([]))),
+                        "list_rules" => 'list_rules: {
+                            let law_id = args.get("law_id").and_then(|l| l.as_str());
+                            let offset = args.get("offset").and_then(|o| o.as_u64()).unwrap_or(0) as usize;
+                            let limit =
+                                args.get("limit").and_then(|l| l.as_u64()).unwrap_or(RULES_PAGE).min(RULES_MAX) as
+                                    usize;
+                            let bytes = match self.whole(dir, horei_search::decls::RULES).await {
+                                Ok(b) => b,
+                                Err(e) => break 'list_rules Err(e),
+                            };
+                            horei_search::decls::rules_page(
+                                &bytes,
+                                law_id,
+                                offset,
+                                limit,
+                            ).map(|(total, rules)| json!({
+                                "total": total,
+                                "offset": offset,
+                                "rules": rules
+                            }))
+                        },
+                        "search" => 'search: {
+                            let query: &str = args.get("query").and_then(|q| q.as_str()).unwrap_or("");
+                            let law_id = args.get("law_id").and_then(|q| q.as_str());
+                            let path = args.get("path").and_then(|q| q.as_str());
+                            let limit: usize = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
+
                             use horei_search::query::{
-                                InMemory,
                                 Pages,
                                 Search,
                                 snippet,
                             };
 
-                            let root = &ix.root;
+                            let root = &dir.search;
                             let scope = match (law_id, path) {
                                 (None, _) => (0, root.count),
                                 (Some(l), p) => {
@@ -435,8 +424,9 @@ impl Service {
                                     match p.filter(|p| !p.is_empty()) {
                                         None => (span.first, span.end),
                                         Some(p) => {
-                                            let Some(tree) = state.laws.get(l) else {
-                                                break 'search Err(format!("law {l} has no statute text"));
+                                            let tree = match self.law(dir, l).await {
+                                                Ok(t) => t,
+                                                Err(_) => break 'search Err(format!("law {l} has no statute text")),
                                             };
                                             let Some(r) =
                                                 horei_search::tree::range(&tree["root"], span.first, p) else {
@@ -447,11 +437,8 @@ impl Service {
                                     }
                                 },
                             };
-                            let mem = InMemory {
-                                root: root,
-                                postings: &ix.postings,
-                                docs: &ix.docs,
-                            };
+                            let postings = self.version.key(&format!("{}{}", dir.prefix, horei_search::POSTINGS));
+                            let docs = self.version.key(&format!("{}{}", dir.prefix, horei_search::DOCS));
                             let mut pages = Pages::default();
                             let mut hits = Vec::new();
                             for (
@@ -463,8 +450,31 @@ impl Service {
                                     break;
                                 }
                                 let mut s = Search::new(root, kind, query, scope, want);
-                                if let Err(e) = s.run(root, &mut pages, |p, i| mem.fetch(p, i)) {
-                                    break 'search Err(e);
+                                while let Some(need) = s.step(root, &pages) {
+                                    let got_postings =
+                                        futures_util::future::try_join_all(need.postings.iter().map(|&p| {
+                                            let (a, b) = root.postings_range(p);
+                                            return self.range(&postings, a, b);
+                                        }));
+                                    let got_docs = futures_util::future::try_join_all(need.docs.iter().map(|&p| {
+                                        let (a, b) = root.docs_range(p);
+                                        return self.range(&docs, a, b);
+                                    }));
+                                    let (got_postings, got_docs) =
+                                        match futures_util::future::try_join(got_postings, got_docs).await {
+                                            Ok(got) => got,
+                                            Err(e) => break 'search Err(e),
+                                        };
+                                    for (p, bytes) in need.postings.iter().zip(got_postings) {
+                                        if let Err(e) = pages.add_postings(*p, &bytes) {
+                                            break 'search Err(e);
+                                        }
+                                    }
+                                    for (p, bytes) in need.docs.iter().zip(got_docs) {
+                                        if let Err(e) = pages.add_docs(*p, &bytes) {
+                                            break 'search Err(e);
+                                        }
+                                    }
                                 }
                                 for h in s.hits {
                                     let (pre, m, post) = snippet(&h.field, h.mark, 40, 80);
@@ -493,194 +503,129 @@ impl Service {
                                 }
                             }
                             break 'search Ok(json!(hits));
-                        }
-                        if law_id.is_some() {
-                            break 'search Err(
-                                "this content version has no search index, so search cannot be limited to a law; search without law_id".to_string(),
-                            );
-                        }
-                        let q = query.trim();
-                        let mut hits = Vec::new();
-                        if q.is_empty() {
-                            break 'search Ok(json!(hits));
-                        }
-                        let ql = q.to_lowercase();
-                        for d in &state.export.decls {
-                            let mut fields = vec![d.name.clone()];
-                            if let Some(t) = &d.term {
-                                fields.push(t.source.clone());
-                                fields.extend(t.translations.iter().map(|(_, s)| s.clone()));
-                            }
-                            if let Some(doc) = &d.doc {
-                                fields.push(doc.clone());
-                            }
-                            if let Some(f) = fields.iter().find(|f| f.to_lowercase().contains(&ql)) {
-                                hits.push(json!({
-                                    "kind": "declaration",
-                                    "name": d.name,
-                                    "provision": d.provision.as_ref().map(|p| json!({
-                                        "law_id": p.instrument.law_id,
-                                        "path": p.path()
-                                    })),
-                                    "snippet": f
-                                }));
-                            }
-                        }
+                        },
+                        "get_provision" => 'get_provision: {
+                            let law_id: &str = args.get("law_id").and_then(|q| q.as_str()).unwrap_or("");
+                            let path: &str = args.get("path").and_then(|q| q.as_str()).unwrap_or("");
+                            let depth: usize = args.get("depth").and_then(|l| l.as_u64()).unwrap_or(2) as usize;
+                            let law = match self.law(dir, law_id).await {
+                                Ok(law) => law,
+                                Err(e) => break 'get_provision Err(e),
+                            };
 
-                        fn walk(n: &Json, law_id: &str, ql: &str, hits: &mut Vec<Json>, limit: usize) {
-                            if hits.len() >= limit {
-                                return;
+                            fn find<'a>(n: &'a Json, path: &str) -> Option<&'a Json> {
+                                if n.get("path").and_then(|p| p.as_str()) == Some(path) {
+                                    return Some(n);
+                                }
+                                return n.get("children")?.as_array()?.iter().find_map(|c| find(c, path));
                             }
-                            let texts =
-                                ["title", "caption", "text"]
-                                    .iter()
-                                    .filter_map(|k| n.get(*k).and_then(|v| v.as_str()));
-                            for t in texts {
-                                if t.to_lowercase().contains(ql) {
-                                    if let Some(p) = n.get("path").and_then(|p| p.as_str()) {
-                                        hits.push(json!({
-                                            "kind": "provision",
-                                            "law_id": law_id,
-                                            "path": p,
-                                            "snippet": t,
-                                            "status": n.get("status"),
-                                            "decls": n.get("decls")
-                                        }));
+
+                            fn trim(n: &Json, depth: usize) -> Json {
+                                let mut o = n.clone();
+                                if let Some(obj) = o.as_object_mut() {
+                                    if depth == 0 {
+                                        obj.remove("children");
+                                    } else if let Some(cs) =
+                                        obj.get("children").and_then(|c| c.as_array()).cloned() {
+                                        obj.insert(
+                                            "children".into(),
+                                            json!(cs.iter().map(|c| trim(c, depth - 1)).collect::<Vec<_>>()),
+                                        );
                                     }
-                                    break;
                                 }
+                                return o;
                             }
-                            if let Some(cs) = n.get("children").and_then(|c| c.as_array()) {
-                                for c in cs {
-                                    walk(c, law_id, ql, hits, limit);
-                                }
-                            }
-                        }
 
-                        for (id, l) in &state.laws {
-                            walk(&l["root"], id, &ql, &mut hits, limit);
-                        }
-                        hits.truncate(limit);
-                        break 'search Ok(json!(hits));
-                    },
-                    "get_provision" => 'get_provision: {
-                        let law_id: &str = args.get("law_id").and_then(|q| q.as_str()).unwrap_or("");
-                        let path: &str = args.get("path").and_then(|q| q.as_str()).unwrap_or("");
-                        let depth: usize = args.get("depth").and_then(|l| l.as_u64()).unwrap_or(2) as usize;
-                        let law = match state.laws.get(law_id) {
-                            Some(law) => law,
-                            None => break 'get_provision Err(format!("unknown law {law_id}; see list_laws")),
-                        };
-
-                        fn find<'a>(n: &'a Json, path: &str) -> Option<&'a Json> {
-                            if n.get("path").and_then(|p| p.as_str()) == Some(path) {
-                                return Some(n);
-                            }
-                            return n.get("children")?.as_array()?.iter().find_map(|c| find(c, path));
-                        }
-
-                        fn trim(n: &Json, depth: usize) -> Json {
-                            let mut o = n.clone();
-                            if let Some(obj) = o.as_object_mut() {
-                                if depth == 0 {
-                                    obj.remove("children");
-                                } else if let Some(cs) = obj.get("children").and_then(|c| c.as_array()).cloned() {
-                                    obj.insert(
-                                        "children".into(),
-                                        json!(cs.iter().map(|c| trim(c, depth - 1)).collect::<Vec<_>>()),
-                                    );
-                                }
-                            }
-                            return o;
-                        }
-
-                        let node = match find(&law["root"], path) {
-                            Some(node) => node,
-                            None => break 'get_provision Err(format!("no element {path} in {law_id}")),
-                        };
-                        let decls: Vec<Json> =
-                            state
-                                .export
-                                .decls
-                                .iter()
-                                .filter(
-                                    |d| d
-                                        .provision
-                                        .as_ref()
-                                        .map(|p| p.instrument.law_id == law_id && p.path() == path)
-                                        .unwrap_or(false),
-                                )
-                                .map(|d| json!({
+                            let node = match find(&law["root"], path) {
+                                Some(node) => node,
+                                None => break 'get_provision Err(format!("no element {path} in {law_id}")),
+                            };
+                            let names: Vec<&str> =
+                                node
+                                    .get("decls")
+                                    .and_then(|d| d.as_array())
+                                    .map(|a| a.iter().filter_map(|n| n.as_str()).collect())
+                                    .unwrap_or_default();
+                            let loaded = match self.decls(dir, &names, false).await {
+                                Ok(l) => l,
+                                Err(e) => break 'get_provision Err(e),
+                            };
+                            let mut decls: Vec<Json> = Vec::new();
+                            for n in &names {
+                                let d = match loaded.get(&dir.decls, n) {
+                                    Ok(Some(r)) => &r.decl,
+                                    Ok(None) => continue,
+                                    Err(e) => break 'get_provision Err(e),
+                                };
+                                decls.push(json!({
                                     "name": d.name,
                                     "kind": d.kind,
                                     "term": d.term,
                                     "doc": d.doc,
                                     "evaluable": matches !(d.ir, Some(Decl::Function { .. }))
-                                }))
-                                .collect();
-                        break 'get_provision Ok(json!({
-                            "law_id": law_id,
-                            "title": law["title"],
-                            "revision_id": law["revision_id"],
-                            "element": trim(node, depth),
-                            "declarations": decls
-                        }));
-                    },
-                    "get_declaration" => 'get_declaration: {
-                        let name: &str = args.get("name").and_then(|q| q.as_str()).unwrap_or("");
-                        let d = match state.export.decl(name) {
-                            Some(d) => d,
-                            None => break 'get_declaration Err(format!("unknown declaration {name}; use search")),
-                        };
-                        let mut v = json!(d);
-                        v["usedBy"] = json!(state.used_by.get(name).cloned().unwrap_or_default());
-                        if let Some(p) = &d.provision {
-                            v["citation"] = json!({
-                                "law_id": p.instrument.law_id,
-                                "path": p.path(),
-                                "title": p.instrument.title
-                            });
-                        }
-                        break 'get_declaration Ok(v);
-                    },
-                    "get_form" => {
-                        let rule = args.get("rule").and_then(|q| q.as_str()).unwrap_or("");
-                        Interpreter::new(&state.export).form(rule).map(|f| json!(f)).map_err(|e| e.to_string())
-                    },
-                    "evaluate" => (|| {
-                        let rule = args.get("rule").and_then(|q| q.as_str()).unwrap_or("");
-                        let inputs: BTreeMap<String, Value> =
-                            serde_json::from_value(
-                                args.get("inputs").cloned().unwrap_or(json!({ })),
-                            ).map_err(|e| format!("inputs: {e}. {INPUT_FORMAT}"))?;
-                        return Interpreter::new(&state.export)
-                            .evaluate(rule, &inputs)
-                            .map(|r| json!(r))
-                            .map_err(|e| e.to_string());
-                    })(),
-                    _ => break 'call Err(err(-32602, format!("unknown tool {name}"))),
+                                }));
+                            }
+                            break 'get_provision Ok(json!({
+                                "law_id": law_id,
+                                "title": law["title"],
+                                "revision_id": law["revision_id"],
+                                "element": trim(node, depth),
+                                "declarations": decls
+                            }));
+                        },
+                        "get_declaration" => 'get_declaration: {
+                            let name: &str = args.get("name").and_then(|q| q.as_str()).unwrap_or("");
+                            let loaded = match self.decls(dir, &[name], false).await {
+                                Ok(l) => l,
+                                Err(e) => break 'get_declaration Err(e),
+                            };
+                            let r = match loaded.get(&dir.decls, name) {
+                                Ok(Some(r)) => r,
+                                Ok(None) => break 'get_declaration Err(
+                                    format!("unknown declaration {name}; use search"),
+                                ),
+                                Err(e) => break 'get_declaration Err(e),
+                            };
+                            let d = &r.decl;
+                            let mut v = json!(d);
+                            v["usedBy"] = json!(r.used_by);
+                            if let Some(p) = &d.provision {
+                                v["citation"] = json!({
+                                    "law_id": p.instrument.law_id,
+                                    "path": p.path(),
+                                    "title": p.instrument.title
+                                });
+                            }
+                            break 'get_declaration Ok(v);
+                        },
+                        _ => break 'call Err(err(-32602, format!("unknown tool {name}"))),
+                    }.map(|v: Json| serde_json::value::to_raw_value(&v).expect("results serialize")),
                 };
-                break 'call Ok(match out {
-                    Ok(v) => {
-                        json!({
-                            "content":[{
-                                "type": "text",
-                                "text": serde_json:: to_string_pretty(&v).unwrap()
-                            }],
-                            "structuredContent": v
-                        })
-                    },
-                    Err(e) => json!({
+
+                #[derive(Serialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Done<'a> {
+                    content: [Json; 0],
+                    structured_content: &'a RawValue,
+                }
+
+                break 'call match out {
+                    Ok(v) => Ok(serde_json::value::to_raw_value(&Done {
+                        content: [],
+                        structured_content: &v,
+                    }).expect("tool results serialize")),
+                    Err(e) => raw(json!({
                         "content":[{
                             "type": "text",
                             "text": e
                         }],
                         "isError": true
-                    }),
-                });
+                    })),
+                };
             },
-            "resources/list" => Ok(json!({
-                "resources": self.laws.values().map(|l| json!({
+            "resources/list" => raw(json!({
+                "resources": self.version.base(
+                ).index.get("instruments").and_then(|i| i.as_array()).map(|a| a.iter().map(|l| json!({
                     "uri": format !("horei://law/{}", l["law_id"].as_str().unwrap_or("")),
                     "name": l["title"].as_str().unwrap_or(""),
                     "description": format !(
@@ -689,101 +634,77 @@ impl Service {
                         l["revision_id"].as_str().unwrap_or("")
                     ),
                     "mimeType": "application/json"
-                })).collect::< Vec < _ >>()
+                })).collect::<Vec<_>>()).unwrap_or_default()
             })),
-            "resources/read" => {
+            "resources/read" => 'read: {
                 let uri = params.get("uri").and_then(|u| u.as_str()).unwrap_or("");
-                match uri.strip_prefix("horei://law/").and_then(|id| self.laws.get(id)) {
-                    Some(l) => Ok(json!({
+                let Some(law_id) = uri.strip_prefix("horei://law/") else {
+                    break 'read Err(err(-32002, format!("unknown resource {uri}")));
+                };
+                let base = self.version.base();
+                if !has_law(base, law_id) {
+                    break 'read Err(err(-32002, format!("unknown resource {uri}")));
+                }
+                match self.whole(base, &format!("law/{law_id}.json")).await {
+                    Ok(bytes) => raw(json!({
                         "contents":[{
                             "uri": uri,
                             "mimeType": "application/json",
-                            "text": l.to_string()
+                            "text": String:: from_utf8_lossy(&bytes)
                         }]
                     })),
-                    None => Err(err(-32002, format!("unknown resource {uri}"))),
+                    Err(e) => Err(err(-32603, e)),
                 }
             },
             _ => Err(err(-32601, format!("method not found: {method}"))),
         };
-        return Some(match result {
-            Ok(r) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": r
-            }),
-            Err(e) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": e
-            }),
-        });
-    }
 
-    pub fn state(export: Export, files: &BTreeMap<String, Vec<u8>>, prefix: &str) -> Result<Self> {
-        let index_path = format!("{prefix}index.json");
-        let index: Json =
-            serde_json::from_str(text(files, &index_path)?).with_context(|| format!("{index_path} is not JSON"))?;
-        let law_dir = format!("{prefix}law/");
-        let mut laws = BTreeMap::new();
-        for (path, bytes) in files.range(law_dir.clone()..) {
-            let Some(name) = path.strip_prefix(&law_dir) else {
-                break;
-            };
-            if name.contains('/') || !name.ends_with(".json") {
-                continue;
-            }
-            let v: Json = serde_json::from_slice(bytes).with_context(|| format!("{path} is not JSON"))?;
-            let id =
-                v
-                    .get("law_id")
-                    .and_then(|x| x.as_str())
-                    .with_context(|| format!("{path} has no law_id"))?
-                    .to_string();
-            laws.insert(id, v);
+        #[derive(Serialize)]
+        struct Reply<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            error: Option<&'a Json>,
+            id: &'a Json,
+            jsonrpc: &'static str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            result: Option<&'a RawValue>,
         }
-        let search = match files.get(&format!("{prefix}{}", horei_search::ROOT)) {
-            None => None,
-            Some(root) => {
-                let file = |name: &str| {
-                    return files
-                        .get(&format!("{prefix}{name}"))
-                        .cloned()
-                        .with_context(|| format!("{prefix}{name} is missing"));
-                };
-                let root =
-                    std::str::from_utf8(root)
-                        .map_err(|e| e.to_string())
-                        .and_then(horei_search::Root::from_json)
-                        .map_err(|e| anyhow::anyhow!("{prefix}{}: {e}", horei_search::ROOT))?;
-                Some(SearchIndex {
-                    root: root,
-                    postings: file(horei_search::POSTINGS)?,
-                    docs: file(horei_search::DOCS)?,
-                })
-            },
+
+        let (result, error) = match &result {
+            Ok(r) => (Some(&**r), None),
+            Err(e) => (None, Some(e)),
         };
-        let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for d in &export.decls {
-            for dep in &d.deps {
-                used_by.entry(dep.clone()).or_default().push(d.name.clone());
-            }
-        }
-        return Ok(Service {
-            export: export,
-            index: index,
-            laws: laws,
-            search: search,
-            used_by: used_by,
-            views: BTreeMap::new(),
-            full: Export::default(),
-        });
+        return Some(serde_json::value::to_raw_value(&Reply {
+            jsonrpc: "2.0",
+            id: &id,
+            result: result,
+            error: error,
+        }).expect("replies serialize"));
     }
-}
 
-pub fn text<'f>(files: &'f BTreeMap<String, Vec<u8>>, path: &str) -> Result<&'f str> {
-    let bytes = files.get(path).with_context(|| format!("{path} is missing"))?;
-    return std::str::from_utf8(bytes).with_context(|| format!("{path} is not UTF-8"));
+    async fn law(&self, dir: &Dir, law_id: &str) -> Result<Json, String> {
+        if !has_law(dir, law_id) {
+            return Err(format!("unknown law {law_id}; see list_laws"));
+        }
+        let bytes = self.whole(dir, &format!("law/{law_id}.json")).await?;
+        return serde_json::from_slice(&bytes).map_err(|e| format!("law/{law_id}.json: {e}"));
+    }
+
+    async fn range(&self, key: &str, start: u64, end: u64) -> Result<Arc<Vec<u8>>, String> {
+        return match self.files.range(key, start, end).await {
+            Ok(Some(b)) => Ok(b),
+            Ok(None) => Err(format!("{key} is missing")),
+            Err(e) => Err(format!("{e:#}")),
+        };
+    }
+
+    async fn whole(&self, dir: &Dir, file: &str) -> Result<Arc<Vec<u8>>, String> {
+        let key = self.version.key(&format!("{}{file}", dir.prefix));
+        return match self.files.whole(&key, false).await {
+            Ok(Some(b)) => Ok(b),
+            Ok(None) => Err(format!("{key} is missing")),
+            Err(e) => Err(format!("{e:#}")),
+        };
+    }
 }
 
 fn today() -> String {

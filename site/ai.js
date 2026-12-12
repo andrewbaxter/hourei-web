@@ -12,7 +12,7 @@ const MAX_ITERATIONS = 12;
  * @param {{
  *   key: HTMLInputElement, model: HTMLSelectElement, log: HTMLElement, input: HTMLTextAreaElement,
  *   send: HTMLButtonElement, status: HTMLElement, system: string, tools: string,
- *   callTool: (name: string, inputJson: string) => string,
+ *   callTool: (name: string, inputJson: string) => Promise<string>,
  *   makeMessage: (role: string, text: string) => HTMLElement,
  *   makeToolNote: (text: string) => HTMLElement,
  *   makeLink: (href: string) => HTMLElement,
@@ -98,7 +98,7 @@ function start(opts) {
             results.push({
               type: "tool_result",
               tool_use_id: u.id,
-              content: opts.callTool(u.name, JSON.stringify(u.input || {})),
+              content: await opts.callTool(u.name, JSON.stringify(u.input || {})),
             });
           } catch (e) {
             results.push({

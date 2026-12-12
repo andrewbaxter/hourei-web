@@ -54,10 +54,18 @@ use {
         Export,
         FieldKind,
         FormField,
+        Instrument,
         TermStatus,
         Value,
     },
-    horei_eval::Interpreter,
+    horei_eval::{
+        Facts,
+        Interpreter,
+    },
+    horei_search::decls::{
+        Loaded,
+        Record,
+    },
     serde_json::Value as Json,
     std::{
         cell::{
@@ -69,6 +77,7 @@ use {
             BTreeSet,
         },
         rc::Rc,
+        sync::Arc,
     },
     wasm_bindgen::{
         JsCast,
@@ -98,38 +107,6 @@ thread_local!{
 struct Asked {
     show_all: Cell<bool>,
     touched: RefCell<BTreeSet<String>>,
-}
-
-fn build(export: Export, index: Json, dir: String) -> Data {
-    let mut by_name = BTreeMap::new();
-    let mut short_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut used_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut terms = Vec::new();
-    for (i, d) in export.decls.iter().enumerate() {
-        by_name.insert(d.name.clone(), i);
-        short_names.entry(short(&d.name).to_string()).or_default().push(d.name.clone());
-        for dep in &d.deps {
-            used_by.entry(dep.clone()).or_default().push(d.name.clone());
-        }
-        if let Some(term) = &d.term {
-            terms.push((term.source.clone(), d.name.clone()));
-        }
-    }
-    terms.sort_by_key(|(s, _)| std::cmp::Reverse(s.chars().count()));
-    return Data {
-        index: index,
-        export: export,
-        by_name: by_name,
-        short_names: short_names,
-        used_by: used_by,
-        terms: terms,
-        laws: RefCell::new(BTreeMap::new()),
-        dir: dir,
-        view: None,
-        amended: BTreeSet::new(),
-        added: BTreeSet::new(),
-        search: RefCell::new(None),
-    };
 }
 
 fn children(n: &Json) -> Vec<&Json> {
@@ -184,21 +161,52 @@ struct ContentStatus {
 struct Data {
     added: BTreeSet<String>,
     amended: BTreeSet<String>,
-    by_name: BTreeMap<String, usize>,
+    changed: usize,
+    decls: horei_search::decls::Root,
     dir: String,
-    export: Export,
+    facts: RefCell<Option<Rc<Facts>>>,
     index: Json,
     laws: RefCell<BTreeMap<String, Rc<Json>>>,
+    loaded: RefCell<Loaded>,
+    registered: Vec<Instrument>,
     search: RefCell<Option<Rc<search::Index>>>,
-    short_names: BTreeMap<String, Vec<String>>,
-    terms: Vec<(String, String)>,
-    used_by: BTreeMap<String, Vec<String>>,
+    terms: RefCell<Option<Terms>>,
     view: Option<horei_api::View>,
 }
 
 impl Data {
-    fn decl(&self, name: &str) -> Option<&horei_api::DeclExport> {
-        return self.by_name.get(name).map(|&i| &self.export.decls[i]);
+    fn decl(&self, name: &str) -> Option<Arc<Record>> {
+        return self.record(name).ok().flatten();
+    }
+
+    async fn ensure(&self, names: &[&str], closure: bool) -> Result<(), JsValue> {
+        let url = content_url(&format!("{}{}", self.dir, horei_search::decls::PAGES));
+        let cache = search::cache().await;
+        loop {
+            let missing = self.loaded.borrow().missing(&self.decls, names, closure);
+            if missing.is_empty() {
+                return Ok(());
+            }
+            let fetched = futures_util::future::join_all(missing.iter().map(|&p| {
+                let (a, b) = self.decls.range(p);
+                return js::fetch_range(&url, a, b, cache.as_ref());
+            })).await;
+            let mut loaded = self.loaded.borrow_mut();
+            for (p, bytes) in missing.into_iter().zip(fetched) {
+                loaded.add(p, &bytes?).map_err(|e| JsValue::from_str(&e))?;
+            }
+        }
+    }
+
+    async fn ensure_rule(&self, name: &str) -> Result<(), JsValue> {
+        self.ensure(&[name], true).await?;
+        if self.facts.borrow().is_some() {
+            return Ok(());
+        }
+        let text = js::fetch_text(&content_url(&format!("{}{}", self.dir, horei_search::decls::FACTS))).await?;
+        let facts = horei_search::decls::facts_from_json(&text).map_err(|e| JsValue::from_str(&e))?;
+        *self.facts.borrow_mut() = Some(Rc::new(facts));
+        return Ok(());
     }
 
     fn has_snapshot(&self, law_id: &str) -> bool {
@@ -214,6 +222,20 @@ impl Data {
             .unwrap_or_default();
     }
 
+    fn interpret<
+        T,
+        E: ToString,
+    >(&self, roots: &[&str], f: impl FnOnce(&Interpreter) -> Result<T, E>) -> Result<T, String> {
+        let loaded = self.loaded.borrow();
+        let facts = self.facts.borrow().clone();
+        let interpreter =
+            Interpreter::with_decls(
+                loaded.closure(&self.decls, roots)?,
+                facts.as_deref().unwrap_or(&horei_eval::NO_FACTS),
+            );
+        return f(&interpreter).map_err(|e| e.to_string());
+    }
+
     async fn law(&self, law_id: &str) -> Result<Rc<Json>, JsValue> {
         if let Some(l) = self.laws.borrow().get(law_id) {
             return Ok(l.clone());
@@ -223,6 +245,22 @@ impl Data {
         let rc = Rc::new(v);
         self.laws.borrow_mut().insert(law_id.to_string(), rc.clone());
         return Ok(rc);
+    }
+
+    fn record(&self, name: &str) -> Result<Option<Arc<Record>>, String> {
+        return self.loaded.borrow().get(&self.decls, name).map(|r| r.cloned());
+    }
+
+    async fn terms(&self) -> Result<Terms, JsValue> {
+        if let Some(t) = self.terms.borrow().as_ref() {
+            return Ok(t.clone());
+        }
+        let text = js::fetch_text(&content_url(&format!("{}{}", self.dir, horei_search::decls::TERMS))).await?;
+        let terms: Vec<(String, String)> =
+            serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let terms = Rc::new(terms);
+        *self.terms.borrow_mut() = Some(terms.clone());
+        return Ok(terms);
     }
 }
 
@@ -382,7 +420,12 @@ fn link_code(name: &str) -> El {
     return a;
 }
 
-fn link_lean(d: &Data, src: &str, self_name: &str) -> Vec<El> {
+fn link_lean(r: &Record, src: &str) -> Vec<El> {
+    let self_name = r.decl.name.as_str();
+    let mut short_names: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for n in r.refs.iter().chain(r.decl.deps.iter()) {
+        short_names.entry(short(n)).or_default().insert(n);
+    }
     let mut out = Vec::new();
     let mut rest = src;
     while let Some(start) = rest.find('«') {
@@ -392,10 +435,8 @@ fn link_lean(d: &Data, src: &str, self_name: &str) -> Vec<El> {
         };
         let token = &after[..end + '»'.len_utf8()];
         out.push(text(&rest[..start]));
-        match d.short_names.get(token) {
-            Some(c) if c.len() == 1 && c[0] != self_name => {
-                out.push(link(token, &decl_href(&c[0])))
-            },
+        match short_names.get(token).filter(|c| c.len() == 1).and_then(|c| c.first()) {
+            Some(full) if *full != self_name => out.push(link(token, &decl_href(full))),
             _ => out.push(text(token)),
         }
         rest = &after[end + '»'.len_utf8()..];
@@ -578,7 +619,7 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
                     ];
                     sub.set_inner_html("");
                     if !name.is_empty() {
-                        match Interpreter::new(&d.export).constructor_form(&ty, &args, &name) {
+                        match d.interpret(&[&ty], |i| i.constructor_form(&ty, &args, &name)) {
                             Ok(fields) => {
                                 for (i, field) in fields.into_iter().enumerate() {
                                     let (values, emit) = (values.clone(), emit.clone());
@@ -765,9 +806,9 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
                 link_code(&fact.owner),
                 code(&format!(".{}", fact.field)),
             ];
-        if let Some(p) = d.decl(&fact.owner).and_then(|o| o.provision.as_ref()) {
+        if let Some(p) = d.decl(&fact.owner).and_then(|o| o.decl.provision.clone()) {
             parts.push(text(" — "));
-            parts.push(provision_link(p));
+            parts.push(provision_link(&p));
         }
         return inline(parts);
     });
@@ -785,8 +826,8 @@ fn render_field(d: &Rc<Data>, asked: &Rc<Asked>, f: &FormField, path: &str, set:
 }
 
 struct Root {
-    export: Export,
     index: Json,
+    outline: Export,
     views: RefCell<BTreeMap<String, Rc<Data>>>,
 }
 
@@ -823,7 +864,7 @@ async fn route() {
     let q = full.split_once('?').and_then(|(_, qs)| search::param(qs, "q")).unwrap_or_default();
     QUERY.with(|q| *q.borrow_mut() = choice.query());
     let shown = 'resolve: {
-        let export: &Export = &root.export;
+        let export: &Export = &root.outline;
         let choice: &Choice = &choice;
         if !choice.bills.is_empty() {
             let bills: Vec<&str> = choice.bills.iter().map(String::as_str).collect();
@@ -839,7 +880,7 @@ async fn route() {
     };
     let view = match &shown {
         Shown::View(v) => v.clone(),
-        _ => root.export.in_force("9999-12-31").map(|v| v.id.clone()),
+        _ => root.outline.in_force("9999-12-31").map(|v| v.id.clone()),
     };
     let view_data: Result<Rc<Data>, JsValue> = async {
         let view: Option<&str> = view.as_deref();
@@ -847,34 +888,56 @@ async fn route() {
         if let Some(d) = root.views.borrow().get(key) {
             return Ok::<Rc<Data>, JsValue>(d.clone());
         }
-        let d = match view.and_then(|id| root.export.views.iter().find(|v| v.id == id)) {
-            Some(v) => {
-                let dir = format!("view/{}/", js_sys::encode_uri_component(&v.id));
-                let text = js::fetch_text(&content_url(&format!("{dir}index.json"))).await?;
-                let index: Json = serde_json::from_str(&text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-                let export = root.export.view(&v.id).expect("view exists");
-                let mut d = build(export, index, dir);
-                for decl in &v.decls {
-                    match root.export.decl(&decl.name) {
-                        Some(base) if base.source != decl.source => {
-                            d.amended.insert(decl.name.clone());
-                        },
-                        None => {
-                            d.added.insert(decl.name.clone());
-                        },
-                        _ => { },
-                    }
-                }
-                d.view = Some(v.clone());
-                d
-            },
-            None => build(Export {
-                views: Vec::new(),
-                conflicts: Vec::new(),
-                ..root.export.clone()
-            }, root.index.clone(), String::new()),
-        };
-        let d = Rc::new(d);
+        let d = Rc::new(async {
+            let root: &Root = &root;
+            let view: Option<&horei_api::View> =
+                view.and_then(|id| root.outline.views.iter().find(|v| v.id == id));
+            let fail = |e: String| JsValue::from_str(&e);
+            let dir = match view {
+                Some(v) => format!("view/{}/", js_sys::encode_uri_component(&v.id)),
+                None => String::new(),
+            };
+            let index: Json = match view {
+                Some(_) => serde_json::from_str(
+                    &js::fetch_text(&content_url(&format!("{dir}index.json"))).await?,
+                ).map_err(|e| fail(e.to_string()))?,
+                None => root.index.clone(),
+            };
+            let decls =
+                horei_search::decls::Root::from_json(
+                    &js::fetch_text(&content_url(&format!("{dir}{}", horei_search::decls::ROOT))).await?,
+                ).map_err(fail)?;
+            let changes = view.and_then(|v| {
+                return root
+                    .index
+                    .get("views")?
+                    .as_array()?
+                    .iter()
+                    .find(|e| e.get("id").and_then(|i| i.as_str()) == Some(v.id.as_str()));
+            });
+            let names = |key: &str| -> BTreeSet<String> {
+                return changes
+                    .and_then(|c| c.get(key))
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|n| n.as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+            };
+            return Ok::<Data, JsValue>(Data {
+                amended: names("amended"),
+                added: names("added"),
+                changed: names("changed_decls").len(),
+                registered: view.map(|v| v.instruments.clone()).unwrap_or_else(|| root.outline.instruments.clone()),
+                index: index,
+                decls: decls,
+                facts: RefCell::new(None),
+                loaded: RefCell::new(Loaded::default()),
+                terms: RefCell::new(None),
+                laws: RefCell::new(BTreeMap::new()),
+                dir: dir,
+                view: view.cloned(),
+                search: RefCell::new(None),
+            });
+        }.await?);
         root.views.borrow_mut().insert(key.to_string(), d.clone());
         return Ok(d);
     }.await;
@@ -895,7 +958,7 @@ async fn route() {
         let choice: &Choice = &choice;
         let shown: &Shown = &shown;
         let path: &str = &path;
-        if root.export.views.is_empty() {
+        if root.outline.views.is_empty() {
             break 'view_bar None;
         }
         let date = input_text(InputTextArgs {
@@ -916,7 +979,7 @@ async fn route() {
                 });
             });
         }
-        let mut bills: Vec<&horei_api::View> = root.export.bills().collect();
+        let mut bills: Vec<&horei_api::View> = root.outline.bills().collect();
         bills.sort_by(|a, b| a.id.cmp(&b.id));
         let checks: Vec<El> = bills.iter().map(|b| {
             let c = input_check(InputCheckArgs {
@@ -985,6 +1048,8 @@ async fn route() {
     let body = match parts.first().map(String::as_str) {
         None | Some("") => {
             let d: &Data = &d;
+            let changed: Vec<&str> = d.amended.iter().chain(d.added.iter()).map(String::as_str).collect();
+            let unloaded = d.ensure(&changed, false).await.err();
             let rows: Vec<Vec<El>> = d
                 .instruments()
                 .iter()
@@ -1089,7 +1154,10 @@ async fn route() {
                 let mut out = vec![cont_link_list(ContLinkListArgs {
                     hrefs: names.iter().map(|(n, _)| decl_href(n)).collect(),
                     texts: names.iter().map(|(n, _)| short(n).to_string()).collect(),
-                    notes: names.iter().map(|(n, _)| d.decl(n).and_then(term_text).unwrap_or_default()).collect(),
+                    notes: names
+                        .iter()
+                        .map(|(n, _)| d.decl(n).and_then(|r| term_text(&r.decl)).unwrap_or_default())
+                        .collect(),
                     pill_texts: names.iter().map(|(_, label)| label.clone()).collect(),
                     pill_hrefs: names.iter().map(|(n, _)| decl_href(n)).collect(),
                 }).root];
@@ -1103,7 +1171,7 @@ async fn route() {
                     }
                     out.push(par(line));
                 }
-                let rebuilt = v.decls.len() - d.amended.len() - d.added.len();
+                let rebuilt = d.changed.saturating_sub(d.amended.len() + d.added.len());
                 if rebuilt > 0 {
                     out.push(note(&format!("{rebuilt} {}", t("rebuilt"))));
                 }
@@ -1119,6 +1187,9 @@ async fn route() {
             };
             if let Some(changes) = changes {
                 top.push(section(&t("changesHere"), changes));
+            }
+            if let Some(e) = unloaded {
+                top.push(note(&js::error_text(&e)));
             }
             top.push(
                 par(vec![link(&t("ai"), &page_href("ai")), text(" · "), link(&t("mcp"), &page_href("mcp"))]),
@@ -1140,8 +1211,18 @@ async fn route() {
                             let Some(node) = find(&law["root"], article) else {
                                 break 'view_article note(&format!("{}: {path}", t("notFound")));
                             };
+                            let terms = match d.terms().await {
+                                Ok(t) => t,
+                                Err(e) => break 'view_article note(&js::error_text(&e)),
+                            };
 
-                            fn render(d: &Rc<Data>, law_id: &str, n: &Json, inherited: &[String]) -> El {
+                            fn render(
+                                d: &Rc<Data>,
+                                terms: &[(String, String)],
+                                law_id: &str,
+                                n: &Json,
+                                inherited: &[String],
+                            ) -> El {
                                 let path = n.get("path").and_then(|p| p.as_str()).map(str::to_string);
                                 let status = n.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
                                 let own = own_decls(n);
@@ -1183,39 +1264,51 @@ async fn route() {
                                                         )
                                                         .unwrap();
                                                 } else {
-                                                    for name in &decls2 {
-                                                        let card = 'decl_card: {
-                                                            let d: &Data = &d2;
-                                                            let Some(decl) = d.decl(name) else {
-                                                                break 'decl_card note(&format!("{name}?"));
+                                                    let (d3, panel3, decls3) =
+                                                        (d2.clone(), panel2.clone(), decls2.clone());
+                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                        let names: Vec<&str> =
+                                                            decls3.iter().map(String::as_str).collect();
+                                                        if let Err(e) = d3.ensure(&names, false).await {
+                                                            panel3
+                                                                .append_child(&note(&js::error_text(&e)))
+                                                                .unwrap();
+                                                            return;
+                                                        }
+                                                        for name in &decls3 {
+                                                            let card = 'decl_card: {
+                                                                let Some(r) = d3.decl(name) else {
+                                                                    break 'decl_card note(&format!("{name}?"));
+                                                                };
+                                                                let decl = &r.decl;
+                                                                let mut header =
+                                                                    vec![link_code(name), leaf_pill(LeafPillArgs {
+                                                                        text: decl.kind.clone(),
+                                                                        title: None,
+                                                                    }).root];
+                                                                if matches!(decl.ir, Some(Decl::Function { .. })) {
+                                                                    header.push(leaf_pill_link(LeafPillLinkArgs {
+                                                                        text: t("form"),
+                                                                        href: form_href(name),
+                                                                    }).root);
+                                                                }
+                                                                let src =
+                                                                    decl
+                                                                        .source
+                                                                        .clone()
+                                                                        .unwrap_or_else(|| decl.type_.clone());
+                                                                break 'decl_card cont_decl_card(ContDeclCardArgs {
+                                                                    header: header,
+                                                                    body: leaf_code_block(
+                                                                        LeafCodeBlockArgs {
+                                                                            children: link_lean(&r, &src),
+                                                                        },
+                                                                    ).root,
+                                                                }).root;
                                                             };
-                                                            let mut header =
-                                                                vec![link_code(name), leaf_pill(LeafPillArgs {
-                                                                    text: decl.kind.clone(),
-                                                                    title: None,
-                                                                }).root];
-                                                            if matches!(decl.ir, Some(Decl::Function { .. })) {
-                                                                header.push(leaf_pill_link(LeafPillLinkArgs {
-                                                                    text: t("form"),
-                                                                    href: form_href(name),
-                                                                }).root);
-                                                            }
-                                                            let src =
-                                                                decl
-                                                                    .source
-                                                                    .clone()
-                                                                    .unwrap_or_else(|| decl.type_.clone());
-                                                            break 'decl_card cont_decl_card(ContDeclCardArgs {
-                                                                header: header,
-                                                                body: leaf_code_block(
-                                                                    LeafCodeBlockArgs {
-                                                                        children: link_lean(d, &src, name),
-                                                                    },
-                                                                ).root,
-                                                            }).root;
-                                                        };
-                                                        panel2.append_child(&card).unwrap();
-                                                    }
+                                                            panel3.append_child(&card).unwrap();
+                                                        }
+                                                    });
                                                 }
                                             }
                                             let hidden_class = class_hidden(ClassHiddenArgs {}).value;
@@ -1237,7 +1330,6 @@ async fn route() {
                                 let title = node_label(n);
                                 let body_text =
                                     n.get("text").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(|s| {
-                                        let d: &Data = d;
                                         let mut out = Vec::new();
                                         let mut buf = String::new();
                                         let mut i = 0;
@@ -1245,7 +1337,7 @@ async fn route() {
                                         while i < chars.len() {
                                             let rest: String = chars[i..].iter().collect();
                                             if let Some((term, name)) =
-                                                d.terms.iter().find(|(term, _)| rest.starts_with(term.as_str())) {
+                                                terms.iter().find(|(term, _)| rest.starts_with(term.as_str())) {
                                                 if !buf.is_empty() {
                                                     out.push(text(&buf));
                                                     buf.clear();
@@ -1272,7 +1364,10 @@ async fn route() {
                                     own.clone()
                                 };
                                 let kids =
-                                    children(n).into_iter().map(|c| render(d, law_id, c, &pass_down)).collect();
+                                    children(n)
+                                        .into_iter()
+                                        .map(|c| render(d, terms, law_id, c, &pass_down))
+                                        .collect();
                                 return cont_statute_element(ContStatuteElementArgs {
                                     status: status,
                                     id: id,
@@ -1294,7 +1389,7 @@ async fn route() {
                                 subtitle: Some(
                                     link(law["law_num"].as_str().unwrap_or(""), &law_href(law_id, None)),
                                 ),
-                            }).root, render(d, law_id, node, &[])]);
+                            }).root, render(d, &terms, law_id, node, &[])]);
                         }
                     } else {
                         let law_id: &str = &parts[1];
@@ -1376,9 +1471,18 @@ async fn route() {
             'view_decl: {
                 let d: &Data = &d;
                 let name: &str = &parts[1];
-                let Some(decl) = d.decl(name) else {
-                    break 'view_decl note(&format!("{}: {name}", t("notFound")));
+                if let Err(e) = d.ensure(&[name], false).await {
+                    break 'view_decl note(&js::error_text(&e));
+                }
+                let record = match d.record(name) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break 'view_decl note(&format!("{}: {name}", t("notFound"))),
+                    Err(e) => break 'view_decl note(&e),
                 };
+                let decl = &record.decl;
+                let related: Vec<&str> =
+                    decl.deps.iter().chain(record.used_by.iter()).map(String::as_str).collect();
+                let unloaded = d.ensure(&related, false).await.err();
                 let mut labels = Vec::new();
                 let mut values = Vec::new();
                 if d.amended.contains(name) || d.added.contains(name) {
@@ -1400,8 +1504,7 @@ async fn route() {
                         let a: &horei_api::Application = a;
                         let title =
                             d
-                                .export
-                                .instruments
+                                .registered
                                 .iter()
                                 .find(|i| i.law_id == a.law_id)
                                 .map(|i| i.title.clone())
@@ -1474,10 +1577,10 @@ async fn route() {
                 out.push(
                     section(
                         &t("source"),
-                        leaf_code_block(LeafCodeBlockArgs { children: link_lean(d, &src, name) }).root,
+                        leaf_code_block(LeafCodeBlockArgs { children: link_lean(&record, &src) }).root,
                     ),
                 );
-                let used: Vec<String> = d.used_by.get(name).cloned().unwrap_or_default();
+                let used: Vec<String> = record.used_by.clone();
                 out.push(section(&t("graph"), leaf_dep_graph(LeafDepGraphArgs {
                     dep_labels: decl.deps.iter().map(|x| short(x).to_string()).collect(),
                     dep_hrefs: decl.deps.iter().map(|x| decl_href(x)).collect(),
@@ -1490,7 +1593,10 @@ async fn route() {
                     return cont_link_list(ContLinkListArgs {
                         hrefs: names.iter().map(|n| decl_href(n)).collect(),
                         texts: names.to_vec(),
-                        notes: names.iter().map(|n| d.decl(n).and_then(term_text).unwrap_or_default()).collect(),
+                        notes: names
+                            .iter()
+                            .map(|n| d.decl(n).and_then(|r| term_text(&r.decl)).unwrap_or_default())
+                            .collect(),
                         pill_texts: names.iter().map(|_| String::new()).collect(),
                         pill_hrefs: names.iter().map(|_| String::new()).collect(),
                     }).root;
@@ -1501,6 +1607,9 @@ async fn route() {
                 if !used.is_empty() {
                     out.push(section(&t("usedBy"), list(&used)));
                 }
+                if let Some(e) = unloaded {
+                    out.push(note(&js::error_text(&e)));
+                }
                 break 'view_decl stack(out);
             }
         },
@@ -1510,10 +1619,16 @@ async fn route() {
             'view_form: {
                 let d: &Rc<Data> = &d;
                 let name: &str = &parts[1];
-                let Some(decl) = d.decl(name) else {
-                    break 'view_form note(&format!("{}: {name}", t("notFound")));
+                if let Err(e) = d.ensure_rule(name).await {
+                    break 'view_form note(&js::error_text(&e));
+                }
+                let record = match d.record(name) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break 'view_form note(&format!("{}: {name}", t("notFound"))),
+                    Err(e) => break 'view_form note(&e),
                 };
-                let schema = match Interpreter::new(&d.export).form(name) {
+                let decl = &record.decl;
+                let schema = match d.interpret(&[name], |i| i.form(name)) {
                     Ok(s) => s,
                     Err(e) => {
                         break 'view_form leaf_pre(LeafPreArgs { text: e.to_string() }).root;
@@ -1534,7 +1649,7 @@ async fn route() {
                             asked.clone(),
                         );
                     Rc::new(move || {
-                        let r = Interpreter::new(&d.export).evaluate(&name, &state.inputs.borrow());
+                        let r = d.interpret(&[&name], |i| i.evaluate(&name, &state.inputs.borrow()));
                         result_slot.set_inner_html("");
                         let needed_class = class_needed(ClassNeededArgs {}).value;
                         match r {
@@ -1953,12 +2068,12 @@ pub fn start() {
                 }
             });
             let index_text = js::fetch_text(&content_url("index.json")).await?;
-            let corpus_text = js::fetch_text(&content_url("corpus.json")).await?;
+            let outline_text = js::fetch_text(&content_url("outline.json")).await?;
             let index: Json = serde_json::from_str(&index_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            let export = Export::from_json(&corpus_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let outline = Export::from_json(&outline_text).map_err(|e| JsValue::from_str(&e.to_string()))?;
             return Ok(Root {
                 index: index,
-                export: export,
+                outline: outline,
                 views: RefCell::new(BTreeMap::new()),
             });
         }.await;
@@ -2771,6 +2886,8 @@ fn term_text(d: &horei_api::DeclExport) -> Option<String> {
     return Some(term.source.clone());
 }
 
+type Terms = Rc<Vec<(String, String)>>;
+
 fn text(s: &str) -> El {
     return leaf_text(LeafTextArgs { text: s.to_string() }).root;
 }
@@ -2874,102 +2991,100 @@ Answer from the tools, not from memory: search or get_provision for statute text
             }
         );
     let d2 = d.clone();
-    let call_tool =
-        Closure::<dyn FnMut(String, String) -> Result<String, JsValue>>::new(move |name: String, input: String| {
-            let input: Json = serde_json::from_str(&input).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            let result = (|| -> Result<Json, String> {
-                let d: &Data = &d2;
+    let call_tool = Closure::<dyn FnMut(String, String) -> js_sys::Promise>::new(move |name: String, input: String| {
+        let d = d2.clone();
+        return wasm_bindgen_futures::future_to_promise(async move {
+            let out: Result<Json, String> = async {
+                let d: &Data = &d;
                 let name: &str = &name;
-                let input: &Json = &input;
+                let input: &str = &input;
+                let input: Json = serde_json::from_str(input).map_err(|e| e.to_string())?;
+                let failed = |e: JsValue| js::error_text(&e);
                 let prov = |x: &horei_api::DeclExport| {
                     return x.provision.as_ref().map(|p| serde_json::json!({
                         "law_id": p.instrument.law_id,
                         "path": p.path()
                     }));
                 };
-                let laws = d.laws.borrow();
                 return match name {
                     "list_laws" => Ok(d.index.get("instruments").cloned().unwrap_or(Json::Null)),
-                    "list_rules" => Ok(
-                        Json::Array(
-                            d
-                                .export
-                                .decls
-                                .iter()
-                                .filter(|x| matches!(x.ir, Some(Decl::Function { .. })))
-                                .map(|x| serde_json::json!({
-                                    "name": x.name,
-                                    "provision": prov(x),
-                                    "term": x.term,
-                                    "doc": x.doc
-                                }))
-                                .collect(),
-                        ),
-                    ),
+                    "list_rules" => {
+                        let text =
+                            js::fetch_text(&content_url(&format!("{}{}", d.dir, horei_search::decls::RULES)))
+                                .await
+                                .map_err(failed)?;
+                        let law_id = input.get("law_id").and_then(|l| l.as_str());
+                        let offset = input.get("offset").and_then(|o| o.as_u64()).unwrap_or(0) as usize;
+                        let limit = input.get("limit").and_then(|l| l.as_u64()).unwrap_or(200).min(1000) as usize;
+                        let (total, rules) =
+                            horei_search::decls::rules_page(text.as_bytes(), law_id, offset, limit)?;
+                        return Ok(serde_json::json!({
+                            "total": total,
+                            "offset": offset,
+                            "rules": rules
+                        }));
+                    },
                     "search" => {
-                        let q = input.get("query").and_then(|q| q.as_str()).unwrap_or("").to_lowercase();
+                        let q = input.get("query").and_then(|q| q.as_str()).unwrap_or("");
                         let limit = input.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
+                        let ix = search::index(d).await.map_err(failed)?;
                         let mut hits = Vec::new();
-                        if q.trim().is_empty() {
-                            return Ok(Json::Array(hits));
-                        }
-                        for x in &d.export.decls {
-                            let mut fields = vec![x.name.clone()];
-                            if let Some(term) = &x.term {
-                                fields.push(term.source.clone());
-                                fields.extend(term.translations.iter().map(|(_, s)| s.clone()));
+                        for (
+                            kind,
+                            what,
+                        ) in [(horei_search::Kind::Names, "name"), (horei_search::Kind::Text, "text")] {
+                            let want = limit.saturating_sub(hits.len());
+                            if want == 0 {
+                                break;
                             }
-                            if let Some(doc) = &x.doc {
-                                fields.push(doc.clone());
-                            }
-                            if let Some(f) = fields.iter().find(|f| f.to_lowercase().contains(&q)) {
-                                hits.push(serde_json::json!({
-                                    "kind": "declaration",
-                                    "name": x.name,
-                                    "provision": prov(x),
-                                    "snippet": f
-                                }));
-                            }
-                        }
-
-                        fn walk(n: &Json, law_id: &str, q: &str, hits: &mut Vec<Json>, limit: usize) {
-                            if hits.len() >= limit {
-                                return;
-                            }
-                            for k in ["title", "caption", "text"] {
-                                if let Some(s) = n.get(k).and_then(|v| v.as_str()) {
-                                    if s.to_lowercase().contains(q) {
-                                        if let Some(p) = n.get("path").and_then(|p| p.as_str()) {
-                                            hits.push(serde_json::json!({
-                                                "kind": "provision",
-                                                "law_id": law_id,
-                                                "path": p,
-                                                "snippet": s,
-                                                "status": n.get("status"),
-                                                "decls": n.get("decls"),
-                                                "link": format !("#/law/{law_id}/{p}")
-                                            }));
-                                        }
-                                        break;
+                            let found =
+                                RefCell::new(
+                                    horei_search::query::Search::new(&ix.root, kind, q, (0, ix.root.count), want),
+                                );
+                            search::run(&ix, &found, || false).await.map_err(failed)?;
+                            for h in found.into_inner().hits {
+                                let (pre, m, post) = horei_search::query::snippet(&h.field, h.mark, 40, 80);
+                                let (doc, text) = (h.doc, format!("{pre}{m}{post}"));
+                                let mut hit = serde_json::json!({
+                                    "kind": match doc.kind {
+                                        horei_search:: DocKind:: Law => "law",
+                                        horei_search:: DocKind:: Element => "provision",
+                                        horei_search:: DocKind:: Decl => "declaration",
+                                    },
+                                    "match": what,
+                                    "label": doc.label,
+                                    "snippet": text,
+                                });
+                                if !doc.law_id.is_empty() {
+                                    hit["law_id"] = Json::String(doc.law_id.clone());
+                                    if !doc.path.is_empty() {
+                                        hit["path"] = Json::String(doc.path.clone());
                                     }
+                                    hit["link"] =
+                                        Json::String(
+                                            law_href(
+                                                &doc.law_id,
+                                                Some(doc.path.as_str()).filter(|p| !p.is_empty()),
+                                            ),
+                                        );
                                 }
-                            }
-                            for c in children(n) {
-                                walk(c, law_id, q, hits, limit);
+                                if !doc.decl.is_empty() {
+                                    hit["name"] = Json::String(doc.decl.clone());
+                                    hit["link"] = Json::String(decl_href(&doc.decl));
+                                }
+                                hits.push(hit);
                             }
                         }
-
-                        for (id, l) in laws.iter() {
-                            walk(&l["root"], id, &q, &mut hits, limit);
-                        }
-                        hits.truncate(limit);
                         Ok(Json::Array(hits))
                     },
                     "get_provision" => {
                         let law_id = input.get("law_id").and_then(|q| q.as_str()).unwrap_or("");
                         let path = input.get("path").and_then(|q| q.as_str()).unwrap_or("");
                         let depth = input.get("depth").and_then(|l| l.as_u64()).unwrap_or(2) as usize;
-                        let law = laws.get(law_id).ok_or_else(|| format!("unknown law {law_id}; see list_laws"))?;
+                        if !d.has_snapshot(law_id) {
+                            return Err(format!("unknown law {law_id}; see list_laws"));
+                        }
+                        let law = d.law(law_id).await.map_err(failed)?;
                         let node = find(&law["root"], path).ok_or_else(|| format!("no element {path} in {law_id}"))?;
 
                         fn trim(n: &Json, depth: usize) -> Json {
@@ -2987,26 +3102,19 @@ Answer from the tools, not from memory: search or get_provision for statute text
                             return o;
                         }
 
-                        let declarations: Vec<Json> =
-                            d
-                                .export
-                                .decls
-                                .iter()
-                                .filter(
-                                    |x| x
-                                        .provision
-                                        .as_ref()
-                                        .map(|p| p.instrument.law_id == law_id && p.path() == path)
-                                        .unwrap_or(false),
-                                )
-                                .map(|x| serde_json::json!({
-                                    "name": x.name,
-                                    "kind": x.kind,
-                                    "term": x.term,
-                                    "doc": x.doc,
-                                    "evaluable": matches !(x.ir, Some(Decl::Function { .. }))
-                                }))
-                                .collect();
+                        let names = own_decls(node);
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        d.ensure(&names, false).await.map_err(failed)?;
+                        let declarations: Vec<Json> = names.iter().filter_map(|n| d.decl(n)).map(|r| {
+                            let x = &r.decl;
+                            return serde_json::json!({
+                                "name": x.name,
+                                "kind": x.kind,
+                                "term": x.term,
+                                "doc": x.doc,
+                                "evaluable": matches !(x.ir, Some(Decl::Function { .. }))
+                            });
+                        }).collect();
                         Ok(serde_json::json!({
                             "law_id": law_id,
                             "title": law["title"],
@@ -3018,17 +3126,19 @@ Answer from the tools, not from memory: search or get_provision for statute text
                     },
                     "get_declaration" => {
                         let name = input.get("name").and_then(|q| q.as_str()).unwrap_or("");
-                        let x = d.decl(name).ok_or_else(|| format!("unknown declaration {name}; use search"))?;
-                        let mut v = serde_json::to_value(x).map_err(|e| e.to_string())?;
-                        v["usedBy"] = serde_json::json!(d.used_by.get(name).cloned().unwrap_or_default());
-                        v["citation"] = prov(x).unwrap_or(Json::Null);
+                        d.ensure(&[name], false).await.map_err(failed)?;
+                        let r = d.record(name)?.ok_or_else(|| format!("unknown declaration {name}; use search"))?;
+                        let mut v = serde_json::to_value(&r.decl).map_err(|e| e.to_string())?;
+                        v["usedBy"] = serde_json::json!(r.used_by);
+                        v["citation"] = prov(&r.decl).unwrap_or(Json::Null);
                         v["link"] = Json::String(decl_href(name));
                         Ok(v)
                     },
                     "get_form" => {
                         let rule = input.get("rule").and_then(|q| q.as_str()).unwrap_or("");
-                        Interpreter::new(&d.export)
-                            .form(rule)
+                        d.ensure_rule(rule).await.map_err(failed)?;
+                        d
+                            .interpret(&[rule], |i| i.form(rule))
                             .map(|f| serde_json::json!(f))
                             .map_err(|e| e.to_string())
                     },
@@ -3038,16 +3148,20 @@ Answer from the tools, not from memory: search or get_provision for statute text
                             serde_json::from_value(
                                 input.get("inputs").cloned().unwrap_or(serde_json::json!({ })),
                             ).map_err(|e| format!("inputs: {e}"))?;
-                        Interpreter::new(&d.export)
-                            .evaluate(rule, &inputs)
+                        d.ensure_rule(rule).await.map_err(failed)?;
+                        d
+                            .interpret(&[rule], |i| i.evaluate(rule, &inputs))
                             .map(|r| serde_json::json!(r))
                             .map_err(|e| e.to_string())
                     },
                     _ => Err(format!("unknown tool {name}")),
                 };
-            })();
-            return result.map(|v| v.to_string()).map_err(|e| JsValue::from_str(&e));
+            }.await;
+            return out.map(|v| JsValue::from_str(&v.to_string())).map_err(|e| {
+                return JsValue::from_str(&e);
+            });
         });
+    });
     let make_message = Closure::<dyn FnMut(String, String) -> El>::new(|role: String, body_text: String| {
         let body = text(&body_text);
         return leaf_chat_message(LeafChatMessageArgs {
@@ -3085,7 +3199,7 @@ Answer from the tools, not from memory: search or get_provision for statute text
         JsValue::from_str(
             r#"[
  {"name":"list_laws","description":"Laws in the corpus with e-Gov IDs, pinned revision and how many elements are encoded.","input_schema":{"type":"object","properties":{}}},
- {"name":"list_rules","description":"Rules that can be evaluated: name, provision cited, term and translations.","input_schema":{"type":"object","properties":{}}},
+ {"name":"list_rules","description":"Rules that can be evaluated: name, provision cited, term and translations. There are many: give law_id to list one law's, and page with offset and limit; `total` is how many match.","input_schema":{"type":"object","properties":{"law_id":{"type":"string"},"offset":{"type":"integer","default":0},"limit":{"type":"integer","default":200,"maximum":1000}}}},
  {"name":"search","description":"Search statute text (titles, captions, sentences) and declarations (names, terms, translations, docstrings). Returns provisions with citation paths and declarations with names.","input_schema":{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"limit":{"type":"integer","default":20}}}},
  {"name":"get_provision","description":"One element of a law by citation path (e.g. law_id 356AC0000000059, path 52_61_5/1/1/3): its text, children, and the declarations that encode it.","input_schema":{"type":"object","required":["law_id","path"],"properties":{"law_id":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer","default":2}}}},
  {"name":"get_declaration","description":"A Lean declaration by full name: citation, term, docstring, Lean source, IR, dependencies and the declarations using it.","input_schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}},

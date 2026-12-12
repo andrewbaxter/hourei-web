@@ -25,31 +25,11 @@ async fn body(r: http::Response<htwrap::htserve::responses::Body>) -> Vec<u8> {
 }
 
 fn content_data(out: &Path) {
-    let view = "令和六年改正";
-    let write = |rel: &str, text: &str| {
-        let p = out.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    };
-    write("corpus.json", &serde_json::json!({
-        "irVersion": horei_api:: IR_VERSION,
-        "views":[{
-            "id": view,
-            "source": "X",
-            "title": "改正"
-        }],
-    }).to_string());
-    write("format.json", &serde_json::json!({
-        "siteVersion": horei_api:: SITE_VERSION
-    }).to_string());
-    write("index.json", "{}");
-    write("law/X1.json", r#"{"law_id": "X1"}"#);
-    write(&format!("view/{view}/index.json"), "{}");
-    write(&format!("view/{view}/law/X1.json"), r#"{"law_id": "X1"}"#);
-    write("padding.json", &format!("[{}]", vec![
+    crate::testdata::write(out, 256);
+    std::fs::write(out.join("padding.json"), format!("[{}]", vec![
         "0";
         2000
-    ].join(",")));
+    ].join(","))).unwrap();
 }
 
 fn fake_gcs(root: &Path) -> (FakeGcs, String) {
@@ -124,8 +104,17 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     };
     content.refresh().await;
     assert_eq!(content.current().unwrap().manifest.id, m2.id);
-    assert!(content.version(&m1.id).is_some());
     let files = ContentFiles(Arc::new(content));
+    let r = files.respond(&Method::GET, &format!("/{}/index.json", m1.id), &HeaderMap::new()).await;
+    assert_eq!(r.status(), StatusCode::OK, "an older version stays readable");
+    let pages = std::fs::metadata(v2.join(horei_search::decls::PAGES)).unwrap().len();
+    let mut first_page = HeaderMap::new();
+    first_page.insert(header::RANGE, HeaderValue::from_static("bytes=0-9"));
+    let r = files.respond(&Method::GET, &format!("/{}/{}", m2.id, horei_search::decls::PAGES), &first_page).await;
+    assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.headers()[header::CONTENT_RANGE], format!("bytes 0-9/{pages}").as_str());
+    let on_disk = std::fs::read(v2.join(horei_search::decls::PAGES)).unwrap();
+    assert_eq!(body(r).await, on_disk[..10]);
     let mut accept = HeaderMap::new();
     accept.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
     let r = files.respond(&Method::GET, &format!("/{}/padding.json", m2.id), &accept).await;
@@ -177,10 +166,10 @@ async fn follows_published_versions_and_refuses_what_it_cannot_read() {
     let error = content.status().error.unwrap();
     assert!(error.contains("export format"), "{error}");
     let broken = Manifest {
-        files: vec!["corpus.json".into()],
+        files: vec!["outline.json".into()],
         ..after_m2("broken")
     };
-    publisher.put(&content_key("broken", "corpus.json"), b"{}".to_vec(), "application/json", None).await.unwrap();
+    publisher.put(&content_key("broken", "outline.json"), b"{}".to_vec(), "application/json", None).await.unwrap();
     let (_, generation) = publish::latest(&publisher).await.unwrap().unwrap();
     publisher
         .put(publish::MANIFEST, serde_json::to_vec(&broken).unwrap(), "application/json", Some(generation))
