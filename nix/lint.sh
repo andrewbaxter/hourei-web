@@ -88,6 +88,8 @@ if [ -f Cargo.toml ]; then
       echo >>"$path"
     done < <(git ls-files -z '*.rs')
   fi
+  # rust-ai-lint always builds into ./target/rust-ai-lint; keep that under nosync/.
+  if [ ! -e target ]; then mkdir -p nosync/target && ln -s nosync/target target; fi
   rust-ai-lint || status=1
 fi
 

@@ -1,7 +1,9 @@
+# Large generated output (builds, run results): never synced or committed.
+nosync/
 result
 result-*
 *.pyc
-target/
+target
 site/pkg/
 site/data/
 

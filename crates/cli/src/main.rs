@@ -91,7 +91,7 @@ fn main() -> Result<()> {
         args
             .corpus
             .or_else(|| std::env::var_os("HOREI_CORPUS").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("laws/lean/.lake/build/corpus.json"));
+            .unwrap_or_else(|| PathBuf::from("laws/lean/nosync/build/corpus.json"));
     if corpus.as_os_str().is_empty() {
         bail!("a value is required for '--corpus <CORPUS>' but none was supplied");
     }
