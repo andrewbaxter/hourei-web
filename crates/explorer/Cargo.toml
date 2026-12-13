@@ -27,3 +27,6 @@ web-sys = { version = "0.3", features = [
 
 [lints]
 workspace = true
+
+[build-dependencies]
+serde_json = { workspace = true }

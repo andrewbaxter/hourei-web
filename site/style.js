@@ -71,13 +71,6 @@
     for (const c of children_) if (c) el.append(c);
     return el;
   };
-  /** @param {string} tag @param {Record<string, any>} [attrs] @param {(Node | string)[]} [children] */
-  const svg = (tag, attrs = {}, children = []) => {
-    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-    for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, String(val));
-    for (const c of children) el.append(c);
-    return el;
-  };
 
   // ---- tokens --------------------------------------------------------------
 
@@ -139,6 +132,56 @@
 
   /** @type {Presentation} */
   const presentation = /** @type {any} */ ({});
+
+  // ---- icons ---------------------------------------------------------------
+
+  // Material Symbols, cut down to the glyphs site/icons.json names (icons.js,
+  // generated from the same file, gives their codepoints). The font sits next
+  // to this script, so it is found wherever the site puts its assets.
+  const iconFont = new FontFace(
+    "horei-icons",
+    `url(${new URL("icons.woff2", /** @type {HTMLScriptElement} */ (document.currentScript).src)})`,
+    { display: "block" },
+  );
+  document.fonts.add(iconFont);
+  iconFont.load().catch(() => {});
+  const classIcon = ss(uniq("icon"), {
+    "": (s) => {
+      s.fontFamily = "horei-icons";
+      s.fontWeight = "normal";
+      s.fontStyle = "normal";
+      s.fontSize = "1.25em";
+      s.lineHeight = "1";
+      s.display = "inline-block";
+      s.verticalAlign = "-0.25em";
+      s.userSelect = "none";
+      s.fontVariationSettings = "'FILL' 0";
+    },
+  });
+  const classIconFilled = ss(uniq("icon_filled"), {
+    "": (s) => {
+      s.fontVariationSettings = "'FILL' 1";
+    },
+  });
+  /** @param {keyof typeof horeiIcons} name @param {boolean} [filled] */
+  const icon = (name, filled = false) =>
+    e(
+      "span",
+      { textContent: horeiIcons[name], "aria-hidden": "true" },
+      { styles_: [classIcon, ...(filled ? [classIconFilled] : [])] },
+    );
+  /**
+   * How a coverage status looks, by shape as well as colour: the circle fills as more of the
+   * statement is cited.
+   * @type {Record<string, [keyof typeof horeiIcons, boolean]>}
+   */
+  const statusIcon = {
+    cited: ["circle", true],
+    covered: ["arrow_circle_up", false],
+    partial: ["contrast", false],
+    none: ["radio_button_unchecked", false],
+  };
+  const statusIconOf = (status) => statusIcon[status] || statusIcon.none;
 
   // ---- page frame ----------------------------------------------------------
 
@@ -569,6 +612,50 @@
       },
     ),
   });
+  // A reference from statute text to another provision: solid underline, in the text's own colour.
+  presentation.leafRefLink = (args) => ({
+    root: e(
+      "a",
+      { href: args.href, textContent: args.text, title: args.title },
+      {
+        styles_: [
+          ss(uniq("ref_link"), {
+            "": (s) => {
+              s.textDecoration = "underline";
+              s.textDecorationColor = varCMuted;
+              s.color = "inherit";
+            },
+            ":hover": (s) => {
+              s.color = varCAccent;
+            },
+          }),
+        ],
+      },
+    ),
+  });
+  // A search match inside statute text.
+  presentation.leafMark = (args) => ({ root: e("mark", { textContent: args.text }) });
+  // Text a view inserts into, or strikes from, the base text.
+  presentation.leafEdit = (args) => ({
+    root: e(
+      args.inserted ? "ins" : "del",
+      { textContent: args.text },
+      {
+        styles_: [
+          ss(uniq("edit"), {
+            "": (s) => {
+              s.textDecorationThickness = "1px";
+            },
+          }),
+          ss(uniq(args.inserted ? "edit_ins" : "edit_del"), {
+            "": (s) => {
+              s.background = args.inserted ? varCTrue : varCFalse;
+            },
+          }),
+        ],
+      },
+    ),
+  });
   presentation.leafAnchor = (args) => ({
     root: e(
       "a",
@@ -753,41 +840,40 @@
     root: e("a", { href: args.href, textContent: args.text }, { styles_: [classButton, classButtonPrimary] }),
   });
   // The per-element toggle that reveals the Lean behind a provision, or says there is none yet.
+  // The per-element marker in the gutter: its coverage as an icon, and the toggle that reveals the
+  // Lean behind the element. The label says both, for the tooltip and screen readers.
   presentation.inputProvisionButton = (args) => {
-    const label =
-      { cited: `${args.labelLean} ${args.count}`, covered: `${args.labelLean} ↑`, partial: `${args.labelLean} ↓` }[
-        args.status
-      ] || args.labelUnencoded;
-    const color = { cited: varCCited, covered: varCCovered, partial: varCPartial }[args.status];
+    const [name, filled] = statusIconOf(args.status);
     const root = e(
       "button",
-      { type: "button", textContent: label, title: args.path },
+      { type: "button", title: `${args.label} â ${args.path}`, "aria-label": args.label },
       {
         styles_: [
-          classButton,
-          ss(uniq("provision_button"), {
+          ss(uniq("provision_marker"), {
             "": (s) => {
-              s.fontSize = ".75rem";
-              s.padding = `0 ${pS}`;
+              s.background = "transparent";
+              s.border = "none";
+              s.padding = `0 ${pXS}`;
+              s.cursor = "pointer";
+              s.font = "inherit";
+              s.whiteSpace = "nowrap";
+            },
+            ":hover": (s) => {
+              s.filter = "brightness(0.8)";
+            },
+            " > .count": (s) => {
+              s.fontSize = ".7rem";
+              s.marginLeft = "1px";
             },
           }),
-          ...(color
-            ? []
-            : [
-                ss(uniq("provision_button_unencoded"), {
-                  "": (s) => {
-                    s.color = varCMuted;
-                    s.borderStyle = "dashed";
-                  },
-                }),
-              ]),
+        ],
+        children_: [
+          icon(name, filled),
+          args.count > 1 ? e("span", { className: "count", textContent: String(args.count) }) : null,
         ],
       },
     );
-    if (color) {
-      root.style.borderColor = color;
-      root.style.color = color;
-    }
+    root.style.color = args.status === "none" ? varCMuted : statusColor[args.status];
     return { root };
   };
 
@@ -820,29 +906,14 @@
       ),
     };
   };
-  presentation.leafStatusDot = (args) => ({
-    root: Object.assign(
-      e(
-        "span",
-        {},
-        {
-          styles_: [
-            ss(uniq("dot"), {
-              "": (s) => {
-                s.display = "inline-block";
-                s.width = ".6rem";
-                s.height = ".6rem";
-                s.borderRadius = "50%";
-                s.marginRight = pS;
-                s.verticalAlign = "middle";
-              },
-            }),
-          ],
-        },
-      ),
-      { style: `background:${statusColor[args.status] || varCNone}` },
-    ),
-  });
+  // A coverage status in a list (the table of contents): the gutter marker's icon, not a button.
+  presentation.leafStatusDot = (args) => {
+    const [name, filled] = statusIconOf(args.status);
+    const root = icon(name, filled);
+    root.style.color = args.status === "none" ? varCMuted : statusColor[args.status];
+    root.style.marginRight = pS;
+    return { root };
+  };
   presentation.contTable = (args) => ({
     root: e(
       "table",
@@ -880,27 +951,6 @@
       },
     ),
   });
-  presentation.contMetaGrid = (args) => ({
-    root: e(
-      "div",
-      {},
-      {
-        styles_: [
-          ss(uniq("meta_grid"), {
-            "": (s) => {
-              s.display = "grid";
-              s.gridTemplateColumns = "max-content 1fr";
-              s.gap = `${pXS} ${pL}`;
-            },
-          }),
-        ],
-        children_: args.labels.flatMap((l, i) => [
-          e("span", { textContent: l }, { styles_: [classMuted] }),
-          e("span", {}, { children_: [args.values[i]] }),
-        ]),
-      },
-    ),
-  });
   presentation.contLinkList = (args) => ({
     root: e(
       "ul",
@@ -925,7 +975,58 @@
     ),
   });
 
+  // A group that can be folded away: open unless it is long.
+  presentation.contDetails = (args) => ({
+    root: e(
+      "details",
+      { open: args.open },
+      {
+        styles_: [
+          ss(uniq("details"), {
+            " > summary": (s) => {
+              s.cursor = "pointer";
+            },
+            " > ul": (s) => {
+              s.marginTop = pXS;
+            },
+          }),
+        ],
+        children_: [e("summary", { textContent: args.summary }), args.body],
+      },
+    ),
+  });
+
   // ---- statute --------------------------------------------------------------
+
+  // A statement quoted where it is used: its citation (a link to it), its text, and how it bears on the page.
+  presentation.leafQuote = (args) => ({
+    root: e(
+      "blockquote",
+      {},
+      {
+        styles_: [
+          ss(uniq("quote"), {
+            "": (s) => {
+              s.margin = `${pS} 0`;
+              s.paddingLeft = pM;
+              s.borderLeft = `2px solid ${varCLine}`;
+            },
+            " > .cite": (s) => {
+              s.display = "flex";
+              s.gap = pS;
+              s.alignItems = "baseline";
+              s.flexWrap = "wrap";
+              s.fontSize = ".85rem";
+            },
+          }),
+        ],
+        children_: [
+          e("div", { className: "cite" }, { children_: [args.cite, args.note] }),
+          args.text ? e("div", { textContent: args.text }) : null,
+        ],
+      },
+    ),
+  });
 
   presentation.contTocRoot = (args) => ({
     root: e(
@@ -982,6 +1083,15 @@
       s.borderLeft = `2px solid ${varCLine}`;
     },
   });
+  // The statement the URL names: tinted, so it stands out where the page scrolled to.
+  const varCSelected = vs(uniq("c_selected"), "#e8f0fe", "#1f2a3d");
+  // Only the statement's own line is tinted, not the items under it.
+  const classSelected = ss(uniq("elem_selected"), {
+    " > div:first-child": (s) => {
+      s.background = varCSelected;
+    },
+  });
+  presentation.classSelected = () => ({ value: classSelected });
   presentation.contStatuteElement = (args) => {
     const head = e(
       "div",
@@ -1001,14 +1111,19 @@
           args.button,
           args.title
             ? e(
-                "span",
-                { textContent: args.title },
+                args.titleHref ? "a" : "span",
+                { textContent: args.title, href: args.titleHref },
                 {
                   styles_: [
                     ss(uniq("elem_title"), {
                       "": (s) => {
                         s.fontWeight = "600";
                         s.whiteSpace = "nowrap";
+                        s.color = "inherit";
+                        s.textDecoration = "none";
+                      },
+                      ":hover": (s) => {
+                        s.textDecoration = "underline";
                       },
                     }),
                   ],
@@ -1031,11 +1146,36 @@
                 },
               )
             : null,
+          args.pills.length
+            ? e(
+                "span",
+                {},
+                {
+                  styles_: [
+                    ss(uniq("elem_pills"), {
+                      "": (s) => {
+                        s.display = "inline-flex";
+                        s.flexWrap = "wrap";
+                        s.gap = pXS;
+                      },
+                    }),
+                  ],
+                  children_: args.pills,
+                },
+              )
+            : null,
           args.anchor,
         ],
       },
     );
-    const root = e("div", { id: args.id }, { styles_: [classElem], children_: [head, args.panel, ...args.children] });
+    const root = e(
+      "div",
+      { id: args.id },
+      {
+        styles_: [classElem, ...(args.selected ? [classSelected] : [])],
+        children_: [head, args.panel, ...args.children],
+      },
+    );
     if (statusColor[args.status] && args.status !== "none") root.style.borderLeftColor = statusColor[args.status];
     return { root };
   };
@@ -1094,63 +1234,6 @@
       },
     ),
   });
-
-  // ---- graph -----------------------------------------------------------------
-
-  presentation.leafDepGraph = (args) => {
-    const rows = Math.max(args.depLabels.length, args.usedLabels.length, 1);
-    const w = 900,
-      rowH = 26,
-      h = Math.max(rows * rowH + 20, 60),
-      colW = 300;
-    const root = svg("svg", {
-      viewBox: `0 0 ${w} ${h}`,
-      class: ss(uniq("graph"), {
-        "": (s) => {
-          s.width = "100%";
-          s.height = "auto";
-        },
-        " text": (s) => {
-          s.fontSize = "11px";
-          s.fill = varCFg;
-        },
-        " line": (s) => {
-          s.stroke = varCMuted;
-          s.strokeWidth = "1";
-        },
-        " rect": (s) => {
-          s.fill = varCBg;
-          s.stroke = varCLine;
-        },
-        " .center rect": (s) => {
-          s.stroke = varCAccent;
-          s.strokeWidth = "2";
-        },
-      }),
-    });
-    const box = (x, y, label, href, center) => {
-      const a = svg("a", { href }, [
-        svg("rect", { x, y: y - 10, width: colW - 20, height: 20, rx: 3 }),
-        svg("text", { x: x + 6, y: y + 4 }, [
-          document.createTextNode(label.length > 34 ? `${label.slice(0, 33)}…` : label),
-        ]),
-      ]);
-      root.append(svg("g", { class: center ? "center" : "" }, [a]));
-    };
-    const cy = h / 2;
-    args.depLabels.forEach((d, i) => {
-      const y = 20 + i * rowH;
-      box(0, y, d, args.depHrefs[i]);
-      root.append(svg("line", { x1: colW - 20, y1: y, x2: colW + 10, y2: cy }));
-    });
-    box(colW + 10, cy, args.center, args.centerHref, true);
-    args.usedLabels.forEach((d, i) => {
-      const y = 20 + i * rowH;
-      root.append(svg("line", { x1: 2 * colW - 10, y1: cy, x2: 2 * colW + 20, y2: y }));
-      box(2 * colW + 20, y, d, args.usedHrefs[i]);
-    });
-    return { root: /** @type {any} */ (root) };
-  };
 
   // ---- forms ------------------------------------------------------------------
 

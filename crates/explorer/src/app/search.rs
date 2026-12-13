@@ -55,9 +55,12 @@ fn draw(ix: Rc<Index>, search: Rc<RefCell<Search>>, list: El, generation: u64) {
     for h in &s.hits {
         let d = &h.doc;
         let href = match d.kind {
-            DocKind::Decl if !d.decl.is_empty() => decl_href(&d.decl),
+            DocKind::Decl if !d.decl.is_empty() => concept_href(&d.decl),
             _ if d.law_id.is_empty() => page_href(""),
-            _ => law_href(&d.law_id, Some(d.path.as_str()).filter(|p| !p.is_empty())),
+            _ => {
+                let (_, matched, _) = snippet(&h.field, h.mark, 0, 0);
+                with_param(law_href(&d.law_id, Some(d.path.as_str()).filter(|p| !p.is_empty())), "mark", &matched)
+            },
         };
         let mut context = d.context.clone();
         let label = match (d.label.is_empty(), context.pop()) {
@@ -259,16 +262,9 @@ pub(super) async fn show(q: String) {
         let Some(article) = parts.get(2) else {
             return Ok(((span.first, span.end), Some(span.title.clone())));
         };
-        let law = d.law(law_id).await.map_err(|e| js::error_text(&e))?;
-        let tree = &law["root"];
-        let range =
-            horei_search::tree::range(
-                tree,
-                span.first,
-                article,
-            ).ok_or_else(|| format!("{}: {article}", t("notFound")))?;
-        let label = find(tree, article).map(node_label).unwrap_or_else(|| article.clone());
-        return Ok((range, Some(format!("{} › {label}", span.title))));
+        let page = d.article(law_id, article).await.map_err(|e| js::error_text(&e))?;
+        let label = page.crumbs.last().map(|s| s.label.clone()).unwrap_or_else(|| article.clone());
+        return Ok((page.search, Some(format!("{} › {label}", span.title))));
     }.await;
     let (range, within) = match scope {
         Ok(s) => s,

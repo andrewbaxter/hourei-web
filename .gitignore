@@ -16,3 +16,5 @@ errored-state-*.json
 # Written by google-github-actions/auth into the workspace.
 gha-creds-*.json
 
+site/icons.woff2
+site/icons-LICENSE.txt
