@@ -11,5 +11,5 @@
     "noImplicitAny": false,
     "useUnknownInCatchVariables": false
   },
-  "files": ["style_export.d.ts", "style.js", "style_test.js", "ai.js"]
+  "files": ["style_export.d.ts", "icons.js", "style.js", "style_test.js", "ai.js"]
 }

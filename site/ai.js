@@ -29,7 +29,7 @@ function start(opts) {
 
   const linkify = (el, text) => {
     el.textContent = "";
-    const re = /#\/(?:law|decl|form)\/[^\s)）」、。,]+/g;
+    const re = /#\/(?:law|concept|decl|form)\/[^\s)）」、。,]+/g;
     let last = 0;
     for (const m of text.matchAll(re)) {
       el.append(document.createTextNode(text.slice(last, m.index)), opts.makeLink(m[0]));
