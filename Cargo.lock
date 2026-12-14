@@ -1218,6 +1218,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "futures",
  "horei-api",
  "horei-eval",
  "horei-search",

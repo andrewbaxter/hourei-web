@@ -1,4 +1,5 @@
 mod concept;
+mod list;
 
 #[cfg(test)]
 mod result_tests {
@@ -111,6 +112,8 @@ thread_local!{
     };
 }
 
+const SITE_NAME: &str = "法令 in Lean";
+
 fn article_target(full: &str) -> Option<(String, String)> {
     let (hash, query) = full.split_once('?').unwrap_or((full, ""));
     let rest = hash.strip_prefix("#/law/")?;
@@ -123,7 +126,6 @@ fn article_target(full: &str) -> Option<(String, String)> {
 #[derive(Default)]
 struct Asked {
     loading: Cell<bool>,
-    show_all: Cell<bool>,
     touched: RefCell<BTreeSet<String>>,
 }
 
@@ -368,14 +370,6 @@ fn find<'a>(n: &'a Json, path: &str) -> Option<&'a Json> {
 
 fn form_href(name: &str) -> String {
     return page_href(&format!("form/{}", js_sys::encode_uri_component(name)));
-}
-
-fn form_href_with(name: &str, inputs: &BTreeMap<String, Value>) -> String {
-    let base = form_href(name);
-    if inputs.is_empty() {
-        return base;
-    }
-    return with_param(base, "in", &serde_json::to_string(inputs).unwrap_or_default());
 }
 
 struct FormState {
@@ -967,6 +961,10 @@ async fn route() {
         full = format!("#/concept/{rest}");
         js::set_hash_quietly(&full, false);
     }
+    if let Some(rest) = full.strip_prefix("#/edges/") {
+        full = format!("#/part-of/{rest}");
+        js::set_hash_quietly(&full, false);
+    }
     if let Some((key, path)) = article_target(&full) {
         if SHOWN_ARTICLE.with(|s| s.borrow().as_deref() == Some(key.as_str())) {
             let class = class_selected(ClassSelectedArgs {}).value;
@@ -1010,7 +1008,8 @@ async fn route() {
         }),
         None => (full.clone(), Choice::default()),
     };
-    let q = full.split_once('?').and_then(|(_, qs)| search::param(qs, "q")).unwrap_or_default();
+    let query: &str = full.split_once('?').map(|(_, qs)| qs).unwrap_or("");
+    let q = search::param(query, "q").unwrap_or_default();
     let mark = full.split_once('?').and_then(|(_, qs)| search::param(qs, "mark")).unwrap_or_default();
     let form_inputs: BTreeMap<String, Value> =
         full
@@ -1197,6 +1196,8 @@ async fn route() {
         return js_sys::decode_uri_component(p).map(String::from).unwrap_or_default();
     }).collect();
     let mut crumbs = vec![link(&t("laws"), &page_href(""))];
+    let mut doc_title: Option<String> = None;
+    list::CURRENT.with(|c| *c.borrow_mut() = None);
     let status = {
         let el = inline(vec![]);
         el.set_id("content-status");
@@ -1205,6 +1206,7 @@ async fn route() {
     };
     let body = match parts.first().map(String::as_str) {
         None | Some("") => {
+            crumbs.clear();
             let d: &Data = &d;
             let changed: Vec<&str> = d.amended.iter().chain(d.added.iter()).map(String::as_str).collect();
             let unloaded = d.ensure(&changed, false).await.err();
@@ -1312,10 +1314,17 @@ async fn route() {
                 let mut out = vec![cont_link_list(ContLinkListArgs {
                     hrefs: names.iter().map(|(n, _)| concept_href(n)).collect(),
                     texts: names.iter().map(|(n, _)| short(n).to_string()).collect(),
-                    notes: names
-                        .iter()
-                        .map(|(n, _)| d.decl(n).and_then(|r| term_text(&r.decl)).unwrap_or_default())
-                        .collect(),
+                    notes: names.iter().map(|(n, _)| {
+                        let Some(term) = d.decl(n).and_then(|r| r.decl.term.clone()) else {
+                            return String::new();
+                        };
+                        return term
+                            .translations
+                            .iter()
+                            .find(|(l, _)| js::locale_en() && l == "en")
+                            .map(|(_, s)| s.clone())
+                            .unwrap_or(term.source);
+                    }).collect(),
                     pill_texts: names.iter().map(|(_, label)| label.clone()).collect(),
                     pill_hrefs: names.iter().map(|(n, _)| concept_href(n)).collect(),
                 }).root];
@@ -1358,7 +1367,7 @@ async fn route() {
             let d: &Rc<Data> = &d;
             let law_id: &str = &parts[1];
             if parts.len() < 3 {
-                crumbs.push(link(&concept::law_title(d, law_id), &law_href(law_id, None)));
+                doc_title = Some(concept::law_title(d, law_id));
                 let file = horei_search::page::law_file(law_id);
                 let page: horei_search::page::LawPage =
                     match js::fetch_text(&content_url(&format!("{}{file}", d.dir))).await {
@@ -1431,7 +1440,16 @@ async fn route() {
                     break 'view_law note(&js::error_text(&e));
                 },
             };
-            crumbs.extend(concept::steps_crumbs(d, law_id, &page.crumbs));
+            let parents = page.crumbs.split_last().map(|(_, p)| p).unwrap_or(&[]);
+            crumbs.extend(concept::steps_crumbs(d, law_id, parents));
+            doc_title =
+                Some(
+                    page
+                        .crumbs
+                        .last()
+                        .map(|s| format!("{} · {}", s.label, concept::law_title(d, law_id)))
+                        .unwrap_or_else(|| concept::law_title(d, law_id)),
+                );
             let mark: &str = &mark;
             let mut base: BTreeMap<String, String> = BTreeMap::new();
             if d.view.is_some() {
@@ -1693,7 +1711,7 @@ async fn route() {
                                 .get("pills")
                                 .and_then(|x| serde_json::from_value(x.clone()).ok())
                                 .unwrap_or_default();
-                        let edges_href = page_href(&format!("edges/{law_id}/{p}"));
+                        let edges_href = |list: &str| page_href(&format!("{list}/{law_id}/{p}"));
                         let pill_link = |label: String, href: String| {
                             return leaf_pill_link(LeafPillLinkArgs {
                                 text: label,
@@ -1738,7 +1756,7 @@ async fn route() {
                                 .map(|r| (format!("{} {}", t("partOf"), quoted(r)), concept_href(&r.name)))
                                 .collect(),
                             pills.part_of_more,
-                            Some(&edges_href),
+                            Some(&edges_href("part-of")),
                         );
                         capped(&mut out, pills.filled.iter().map(|x| {
                             let key = match x.role {
@@ -1771,16 +1789,8 @@ async fn route() {
                                 )
                                 .collect(),
                             pills.applied_by_more,
-                            Some(&edges_href),
+                            Some(&edges_href("applied-by")),
                         );
-                        if pills.examples > 0 {
-                            out.push(
-                                pill_link(
-                                    format!("{} {}", t("examples"), pills.examples),
-                                    concept_href(&pills.examples_of),
-                                ),
-                            );
-                        }
                         break 'statement_pills out;
                     },
                     None => vec![],
@@ -1818,10 +1828,7 @@ async fn route() {
                 }).root;
             }
 
-            let mut out = vec![page_title(PageTitleArgs {
-                title: page.title.clone(),
-                subtitle: Some(link(&page.law_num, &law_href(law_id, None))),
-            }).root, render(d, law_id, &page.root, &[], &path, mark, &base)];
+            let mut out = vec![render(d, law_id, &page.root, &[], &path, mark, &base)];
             if !page.glossary.is_empty() {
                 out.push(
                     section(
@@ -1832,8 +1839,119 @@ async fn route() {
             }
             stack(out)
         },
-        Some("concept") if parts.len() >= 2 => concept::view_concept(&d, &parts[1], &mut crumbs).await,
-        Some("edges") if parts.len() >= 3 => 'view_edges: {
+        Some("concept") if parts.len() >= 2 => 'view_concept: {
+            let d: &Rc<Data> = &d;
+            let name: &str = &parts[1];
+            let (card, ensured) = futures_util::future::join(d.card(name), d.ensure(&[name], false)).await;
+            if let Err(e) = ensured {
+                break 'view_concept note(&js::error_text(&e));
+            }
+            let record = match d.record(name) {
+                Ok(Some(r)) => r,
+                Ok(None) => break 'view_concept note(&format!("{}: {name}", t("notFound"))),
+                Err(e) => break 'view_concept note(&e),
+            };
+            let card: horei_search::page::Card = match card {
+                Ok(Some(c)) => c,
+                Ok(None) => break 'view_concept note(&format!("{}: {name}", t("notFound"))),
+                Err(e) => break 'view_concept note(&js::error_text(&e)),
+            };
+            let decl = &record.decl;
+            let this = horei_search::page::Ref {
+                name: name.to_string(),
+                place: card.place.clone(),
+                term: decl.term.clone(),
+            };
+            crumbs.extend(concept::place_crumbs(d, &card.place));
+            let title = concept::ref_title(&this);
+            let list_href = |key: &str| page_href(&format!("concept/{}/{key}", js_sys::encode_uri_component(name)));
+            if let Some(key) = parts.get(2).map(String::as_str) {
+                let (heading, entries) = match key {
+                    "defined-by" => (t("definedBy"), concept::defined_entries(d, &card, decl)),
+                    "used-by" => (t("usedBy"), concept::used_entries(d, &card)),
+                    _ => break 'view_concept note(&format!("{}: {key}", t("notFound"))),
+                };
+                crumbs.push(link(&title, &concept_href(name)));
+                doc_title = Some(format!("{heading} · {title}"));
+                break 'view_concept list::page(&heading, format!("{heading} · {title}"), entries);
+            }
+            let mut subtitle = Vec::new();
+            if let Some(term) = &decl.term {
+                let other = if js::locale_en() {
+                    Some(term.source.clone())
+                } else {
+                    term.translations.iter().find(|(l, _)| l == "en").map(|(_, s)| s.clone())
+                };
+                if let Some(other) = other.filter(|o| *o != title) {
+                    subtitle.push(text(&other));
+                    subtitle.push(text(" "));
+                }
+                let key = match term.status {
+                    TermStatus::Defined => "defined",
+                    TermStatus::OpenTextured => "open",
+                    TermStatus::Delegated => "delegated",
+                    TermStatus::External => "external",
+                };
+                subtitle.push(leaf_pill(LeafPillArgs {
+                    text: t(key),
+                    title: None,
+                }).root);
+            }
+            if let Some(p) = &decl.provision {
+                if matches!(p.instrument.kind, horei_api::SourceKind::AdminGuidance | horei_api::SourceKind::CaseLaw) {
+                    subtitle.push(leaf_pill(LeafPillArgs {
+                        text: kind_label(
+                            &serde_json::to_value(p.instrument.kind)
+                                .ok()
+                                .and_then(|v| v.as_str().map(str::to_string))
+                                .unwrap_or_default(),
+                        ),
+                        title: Some(t("readingNotLaw")),
+                    }).root);
+                }
+            }
+            let mut out = vec![page_title(PageTitleArgs {
+                title: title.clone(),
+                subtitle: (!subtitle.is_empty()).then(|| inline(subtitle)),
+            }).root];
+            if d.amended.contains(name) || d.added.contains(name) {
+                out.push(note(&format!("{} — {}", if d.added.contains(name) {
+                    t("added")
+                } else {
+                    t("amended")
+                }, t("amendedNote"))));
+            }
+            if card.defined_by.is_empty() {
+                if let Some(n) = decl.term.as_ref().and_then(|x| concept::status_note(x.status)) {
+                    out.push(note(&n));
+                }
+            }
+            if matches!(decl.ir, Some(Decl::Function { .. })) {
+                out.push(par(vec![leaf_action_link(LeafActionLinkArgs {
+                    text: t("openForm"),
+                    href: form_href(name),
+                }).root]));
+            }
+            out.extend(
+                list::preview(&t("definedBy"), &concept::defined_entries(d, &card, decl), &list_href("defined-by")),
+            );
+            out.extend(list::preview(&t("usedBy"), &concept::used_entries(d, &card), &list_href("used-by")));
+            if let Some(e) = &decl.ir_error {
+                out.push(par(vec![text(&format!("{}: ", t("noIr"))), code(e)]));
+            }
+            let src = decl.source.clone().unwrap_or_else(|| decl.type_.clone());
+            out.push(
+                section(
+                    &t("source"),
+                    leaf_code_block(LeafCodeBlockArgs { children: link_lean(&record, &src) }).root,
+                ),
+            );
+            out.push(
+                note(&format!("{}{}", decl.module, decl.range.map(|(a, _)| format!(":{a}")).unwrap_or_default())),
+            );
+            stack(out)
+        },
+        Some(key @ ("part-of" | "applied-by")) if parts.len() >= 3 => 'view_edges: {
             let d: &Rc<Data> = &d;
             let law_id: &str = &parts[1];
             let path: &str = &parts[2..].join("/");
@@ -1846,21 +1964,19 @@ async fn route() {
                 },
             };
             crumbs.extend(concept::steps_crumbs(d, law_id, &page.crumbs));
+            let statement = format!("{} {path}", concept::law_title(d, law_id));
+            if path.contains('/') {
+                crumbs.push(link(&statement, &law_href(law_id, Some(path))));
+            }
             let Some(node) = find(&page.root, path) else {
                 break 'view_edges note(&format!("{}: {path}", t("notFound")));
             };
             let pills: horei_search::page::Pills =
                 node.get("pills").and_then(|x| serde_json::from_value(x.clone()).ok()).unwrap_or_default();
-            let mut out = vec![page_title(PageTitleArgs {
-                title: format!("{} {path}", concept::law_title(d, law_id)),
-                subtitle: Some(link(&t("statement"), &law_href(law_id, Some(path)))),
-            }).root];
-            if let Some(s) = node.get("text").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
-                out.push(par(vec![text(s)]));
-            }
-            let mut edges = horei_search::page::EdgesPage {
-                part_of: pills.part_of.clone(),
-                applied_by: pills.applied_by.clone(),
+            let mut refs = if key == "part-of" {
+                pills.part_of.clone()
+            } else {
+                pills.applied_by.clone()
             };
             if pills.part_of_more > 0 || pills.applied_by_more > 0 {
                 let file =
@@ -1879,37 +1995,45 @@ async fn route() {
                     };
                 match full {
                     Ok(full) => {
-                        if !full.part_of.is_empty() {
-                            edges.part_of = full.part_of;
-                        }
-                        if !full.applied_by.is_empty() {
-                            edges.applied_by = full.applied_by;
+                        let all = if key == "part-of" {
+                            full.part_of
+                        } else {
+                            full.applied_by
+                        };
+                        if !all.is_empty() {
+                            refs = all;
                         }
                     },
-                    Err(e) => out.push(note(&e)),
+                    Err(e) => break 'view_edges note(&e),
                 }
             }
-            if !edges.part_of.is_empty() {
-                out.push(concept::by_article(d, &t("partOfHeading"), &edges.part_of));
-            }
-            if !edges.applied_by.is_empty() {
-                out.push(concept::by_article(d, &t("appliedByHeading"), &edges.applied_by));
-            }
-            stack(out)
+            let heading = t(if key == "part-of" {
+                "partOfHeading"
+            } else {
+                "appliedByHeading"
+            });
+            doc_title = Some(format!("{heading} · {statement}"));
+            let entries =
+                concept::sorted(refs.into_iter().map(|r| (r, ())).collect())
+                    .iter()
+                    .map(|(r, _)| list::Entry::concept(d, r, None))
+                    .collect();
+            list::page(&heading, format!("{heading} · {statement}"), entries)
         },
         Some("form") if parts.len() >= 2 => {
-            match d.card(&parts[1]).await {
+            let concept_title = match d.card(&parts[1]).await {
                 Ok(Some(card)) => {
                     crumbs.extend(concept::place_crumbs(&d, &card.place));
-                    crumbs.push(link(&concept::ref_title(&horei_search::page::Ref {
+                    concept::ref_title(&horei_search::page::Ref {
                         name: parts[1].clone(),
                         place: card.place.clone(),
                         term: card.term.clone(),
-                    }), &concept_href(&parts[1])));
+                    })
                 },
-                _ => crumbs.push(link(short(&parts[1]), &concept_href(&parts[1]))),
-            }
-            crumbs.push(link(&t("form"), &form_href(&parts[1])));
+                _ => short(&parts[1]).to_string(),
+            };
+            crumbs.push(link(&concept_title, &concept_href(&parts[1])));
+            doc_title = Some(format!("{} · {concept_title}", t("form")));
             'view_form: {
                 let d: &Rc<Data> = &d;
                 let name: &str = &parts[1];
@@ -1943,7 +2067,17 @@ async fn route() {
                             asked.clone(),
                         );
                     Rc::new(move || {
-                        js::set_hash_quietly(&form_href_with(&name, &state.inputs.borrow()), false);
+                        let inputs = state.inputs.borrow();
+                        js::set_hash_quietly(&if inputs.is_empty() {
+                            form_href(&name)
+                        } else {
+                            with_param(
+                                form_href(&name),
+                                "in",
+                                &serde_json::to_string(&*inputs).unwrap_or_default(),
+                            )
+                        }, false);
+                        drop(inputs);
                         let r = d.interpret(&[&name], |i| i.evaluate(&name, &state.inputs.borrow()));
                         result_slot.set_inner_html("");
                         let needed_class = class_needed(ClassNeededArgs {}).value;
@@ -1954,14 +2088,13 @@ async fn route() {
                                 .unwrap(),
                             Ok(ev) => {
                                 let next: Vec<String> = ev.next.iter().map(ToString::to_string).collect();
-                                let show_all = asked.show_all.get();
                                 let touched = asked.touched.borrow();
                                 if let Ok(list) = fields.query_selector_all("[data-path]") {
                                     for i in 0 .. list.length() {
                                         if let Some(el) = list.get(i).and_then(|n| n.dyn_into::<El>().ok()) {
                                             let p = el.get_attribute("data-path").unwrap_or_default();
                                             js::set_class(&el, &needed_class, next.contains(&p));
-                                            let shown = show_all || next.iter().chain(touched.iter()).any(|q| {
+                                            let shown = next.iter().chain(touched.iter()).any(|q| {
                                                 let (inner, outer): (&str, &str) = (q, &p);
                                                 return inner
                                                     .strip_prefix(outer)
@@ -2032,41 +2165,20 @@ async fn route() {
                 }
                 asked.loading.set(false);
                 refresh();
-                let toggle = input_button(InputButtonArgs {
-                    text: t("showAll"),
-                    primary: false,
-                }).root;
-                {
-                    let (asked, refresh, toggle2) = (asked.clone(), refresh.clone(), toggle.clone());
-                    js::on(&toggle, "click", move |_| {
-                        asked.show_all.set(!asked.show_all.get());
-                        toggle2.set_text_content(Some(&t(if asked.show_all.get() {
-                            "showAsked"
-                        } else {
-                            "showAll"
-                        })));
-                        refresh();
-                    });
-                }
                 let mut out = vec![page_title(PageTitleArgs {
-                    title: term_text(decl).unwrap_or_else(|| short(name).to_string()),
-                    subtitle: Some(code(name)),
+                    title: t("form"),
+                    subtitle: None,
                 }).root];
-                if let Some(doc) = &decl.doc {
-                    out.push(par(vec![text(doc)]));
-                }
-                if let Some(term) = &decl.term {
-                    out.push(term_card(name, term, None, true));
+                if let Some(n) = decl.term.as_ref().and_then(|x| concept::status_note(x.status)) {
+                    out.push(note(&n));
                 }
                 out.push(result_slot);
                 out.push(note(&t("formIntro")));
                 out.push(fields);
-                out.push(par(vec![toggle]));
                 break 'view_form stack(out);
             }
         },
         Some("mcp") => {
-            crumbs.push(link(&t("mcp"), &page_href("mcp")));
             {
                 let default_url =
                     format!(
@@ -2171,7 +2283,6 @@ async fn route() {
             }
         },
         Some("ai") => {
-            crumbs.push(link(&t("ai"), &page_href("ai")));
             let mut failed = Vec::new();
             for i in d.instruments() {
                 if let Some(id) = i.get("law_id").and_then(|x| x.as_str()) {
@@ -2241,13 +2352,24 @@ async fn route() {
         status: status,
         bar: bar,
         body: slot.clone(),
-        footer: t("footer"),
-        footer_link_text: "GitHub".into(),
-        footer_link_href: "https://github.com/andrewbaxter/hourei".into(),
+        source_href: "https://github.com/andrewbaxter/hourei".into(),
     }).root;
     let doc_body = js::document().body().expect("body");
     doc_body.set_inner_html("");
     doc_body.append_child(&page).unwrap();
+    {
+        let heading =
+            js::document()
+                .query_selector("main h1")
+                .ok()
+                .flatten()
+                .and_then(|h| h.text_content())
+                .filter(|s| !s.is_empty());
+        js::document().set_title(&match doc_title.or(heading) {
+            Some(name) if !parts.first().is_none_or(|p| p.is_empty()) => format!("{name} · {SITE_NAME}"),
+            _ => SITE_NAME.to_string(),
+        });
+    }
     js::window().scroll_to_with_x_and_y(0.0, 0.0);
     let state = Rc::new(search::PageState {
         path: path.clone(),
@@ -2433,13 +2555,6 @@ pub fn start() {
 fn t(key: &str) -> String {
     let en = js::locale_en();
     let s = match key {
-        "footer" => {
-            if en {
-                "Japanese law encoded in Lean 4; every definition is tied to an article, paragraph or item of the e-Gov XML."
-            } else {
-                "Lean 4 で符号化した日本法。各定義は e-Gov 法令 XML の条・項・号に対応する。"
-            }
-        },
         "laws" => {
             if en {
                 "Laws"
@@ -2520,7 +2635,7 @@ fn t(key: &str) -> String {
         },
         "applies" => {
             if en {
-                "Applies (準用)"
+                "applied (準用)"
             } else {
                 "準用"
             }
@@ -2539,11 +2654,46 @@ fn t(key: &str) -> String {
                 "種別"
             }
         },
-        "deps" => {
+        "showAllEntries" => {
             if en {
-                "Uses"
+                "Show all"
             } else {
-                "使っている概念"
+                "すべて表示"
+            }
+        },
+        "fillsIn" => {
+            if en {
+                "fills it in"
+            } else {
+                "委任先"
+            }
+        },
+        "fillsInPart" => {
+            if en {
+                "fills it in, in part"
+            } else {
+                "委任先（一部）"
+            }
+        },
+        "readingPill" => {
+            if en {
+                "authority's reading"
+            } else {
+                "当局の解釈"
+            }
+        },
+        "filledHere" => {
+            if en {
+                "filled in by this"
+            } else {
+                "この概念が定める"
+            }
+        },
+        "filledHerePart" => {
+            if en {
+                "filled in by this, in part"
+            } else {
+                "この概念が一部を定める"
             }
         },
         "usedBy" => {
@@ -2959,25 +3109,11 @@ fn t(key: &str) -> String {
                 "定める"
             }
         },
-        "definesHeading" => {
-            if en {
-                "Defines"
-            } else {
-                "定める概念"
-            }
-        },
         "definesPart" => {
             if en {
                 "defines part of"
             } else {
                 "一部を定める"
-            }
-        },
-        "examples" => {
-            if en {
-                "Examples"
-            } else {
-                "検証ケース"
             }
         },
         "filledBy" => {
@@ -2987,25 +3123,11 @@ fn t(key: &str) -> String {
                 "委任先"
             }
         },
-        "filledInBy" => {
-            if en {
-                "Filled in by"
-            } else {
-                "委任先の定め"
-            }
-        },
         "glossary" => {
             if en {
                 "Glossary"
             } else {
                 "用語集"
-            }
-        },
-        "inPart" => {
-            if en {
-                "in part"
-            } else {
-                "一部"
             }
         },
         "library" => {
@@ -3020,13 +3142,6 @@ fn t(key: &str) -> String {
                 "open input"
             } else {
                 "未定の入力"
-            }
-        },
-        "openInputNote" => {
-            if en {
-                "Nothing encoded fills this in yet, so the form asks for it as an input."
-            } else {
-                "委任先が未符号化のため、判定フォームでは入力として尋ねます。"
             }
         },
         "partOf" => {
@@ -3050,25 +3165,11 @@ fn t(key: &str) -> String {
                 "この規定を準用する規定"
             }
         },
-        "statement" => {
-            if en {
-                "the statement"
-            } else {
-                "条文へ"
-            }
-        },
         "readBy" => {
             if en {
                 "read by"
             } else {
                 "解釈"
-            }
-        },
-        "readingBy" => {
-            if en {
-                "Readings by authorities"
-            } else {
-                "当局の解釈"
             }
         },
         "readingNotLaw" => {
@@ -3083,13 +3184,6 @@ fn t(key: &str) -> String {
                 "reads"
             } else {
                 "解釈する"
-            }
-        },
-        "via" => {
-            if en {
-                "via"
-            } else {
-                "経由"
             }
         },
         "wholeLaw" => {
@@ -3160,20 +3254,6 @@ fn t(key: &str) -> String {
                 "inputs may still matter"
             } else {
                 "件の入力が結論に関わる可能性があります"
-            }
-        },
-        "showAll" => {
-            if en {
-                "Show every input"
-            } else {
-                "すべての入力を表示"
-            }
-        },
-        "showAsked" => {
-            if en {
-                "Show only what is asked"
-            } else {
-                "質問中の入力のみ表示"
             }
         },
         "formIntro" => {
@@ -3328,16 +3408,6 @@ fn term_card(decl: &str, term: &horei_api::Term, provision: Option<&horei_api::P
         cite: provision.map(provision_link),
         note: note,
     }).root;
-}
-
-fn term_text(d: &horei_api::DeclExport) -> Option<String> {
-    let term = d.term.as_ref()?;
-    if js::locale_en() {
-        if let Some((_, s)) = term.translations.iter().find(|(l, _)| l == "en") {
-            return Some(s.clone());
-        }
-    }
-    return Some(term.source.clone());
 }
 
 fn text(s: &str) -> El {

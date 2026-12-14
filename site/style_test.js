@@ -650,9 +650,7 @@ document.addEventListener("DOMContentLoaded", () => {
       status: txt(""),
       bar,
       body: build(),
-      footer: "Lean 4 で符号化した日本法。",
-      footerLinkText: "GitHub",
-      footerLinkHref: "#",
+      sourceHref: "#",
     }).root,
   );
   window.addEventListener("hashchange", () => location.reload());

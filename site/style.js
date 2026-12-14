@@ -108,6 +108,7 @@
     },
     " a": (s) => {
       s.color = varCAccent;
+      s.textDecoration = "none";
     },
     " code": (s) => {
       s.fontFamily = varFMono;
@@ -185,6 +186,43 @@
 
   // ---- page frame ----------------------------------------------------------
 
+  // The repository link at the right end of the header: the GitHub mark (Octicons mark-github,
+  // MIT), drawn inline since the icon font has no brand logos.
+  const sourceLink = (href) => {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "20");
+    svg.setAttribute("height", "20");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("fill", "currentColor");
+    path.setAttribute(
+      "d",
+      "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z",
+    );
+    svg.append(path);
+    return e(
+      "a",
+      { href, title: "GitHub", "aria-label": "GitHub" },
+      {
+        styles_: [
+          ss(uniq("page_source"), {
+            "": (s) => {
+              s.color = varCMuted;
+              s.alignSelf = "center";
+              s.display = "inline-flex";
+            },
+            ":hover": (s) => {
+              s.color = varCFg;
+            },
+          }),
+        ],
+        children_: [svg],
+      },
+    );
+  };
+
   presentation.pageMain = (args) => {
     document.body.classList.add(classBody);
     const header = e(
@@ -236,6 +274,7 @@
               children_: [args.status],
             },
           ),
+          sourceLink(args.sourceHref),
         ],
       },
     );
@@ -255,30 +294,7 @@
         children_: [args.body],
       },
     );
-    const footer = e(
-      "footer",
-      {},
-      {
-        styles_: [
-          ss(uniq("page_footer"), {
-            "": (s) => {
-              s.display = "flex";
-              s.gap = pL;
-              s.padding = `${pS} ${pM}`;
-              s.borderTop = `1px solid ${varCLine}`;
-              s.fontSize = ".85rem";
-              s.marginTop = "2rem";
-            },
-          }),
-          classMuted,
-        ],
-        children_: [
-          e("span", { textContent: args.footer }),
-          e("a", { href: args.footerLinkHref, textContent: args.footerLinkText }),
-        ],
-      },
-    );
-    return { root: e("div", {}, { children_: [header, args.bar ?? null, main, footer] }) };
+    return { root: e("div", {}, { children_: [header, args.bar ?? null, main] }) };
   };
 
   // ---- search ----------------------------------------------------------------
@@ -385,9 +401,6 @@
             " > a": (s) => {
               s.fontWeight = "600";
               s.textDecoration = "none";
-            },
-            " > a:hover": (s) => {
-              s.textDecoration = "underline";
             },
             " > .text": (s) => {
               s.display = "block";
@@ -592,46 +605,14 @@
   presentation.leafText = (args) => ({ root: e("span", { textContent: args.text }) });
   presentation.leafNote = (args) => ({ root: e("p", { textContent: args.text }, { styles_: [classMuted] }) });
   presentation.leafLink = (args) => ({ root: e("a", { href: args.href, textContent: args.text, title: args.title }) });
-  // A reference from statute text to a definition: underlined dotted so it reads as the statute's own words.
+  // A reference from statute text to a definition. Links are never underlined: the accent colour
+  // marks them, and the tooltip says what they lead to.
   presentation.leafTermLink = (args) => ({
-    root: e(
-      "a",
-      { href: args.href, textContent: args.text, title: args.title },
-      {
-        styles_: [
-          ss(uniq("term_link"), {
-            "": (s) => {
-              s.textDecoration = "underline dotted";
-              s.color = "inherit";
-            },
-            ":hover": (s) => {
-              s.color = varCAccent;
-            },
-          }),
-        ],
-      },
-    ),
+    root: e("a", { href: args.href, textContent: args.text, title: args.title }),
   });
-  // A reference from statute text to another provision: solid underline, in the text's own colour.
+  // A reference from statute text to another provision.
   presentation.leafRefLink = (args) => ({
-    root: e(
-      "a",
-      { href: args.href, textContent: args.text, title: args.title },
-      {
-        styles_: [
-          ss(uniq("ref_link"), {
-            "": (s) => {
-              s.textDecoration = "underline";
-              s.textDecorationColor = varCMuted;
-              s.color = "inherit";
-            },
-            ":hover": (s) => {
-              s.color = varCAccent;
-            },
-          }),
-        ],
-      },
-    ),
+    root: e("a", { href: args.href, textContent: args.text, title: args.title }),
   });
   // A search match inside statute text.
   presentation.leafMark = (args) => ({ root: e("mark", { textContent: args.text }) });
@@ -741,11 +722,6 @@
               },
               " > .head > a.term": (s) => {
                 s.fontWeight = "600";
-                s.textDecoration = "underline dotted";
-                s.color = "inherit";
-              },
-              " > .head > a.term:hover": (s) => {
-                s.color = varCAccent;
               },
             }),
           ],
@@ -951,11 +927,25 @@
       },
     ),
   });
+  // Every list of concepts on a page (filled in by, built from, used in, part of, applied by): one
+  // row each, its title, where it sits in the law, and an optional pill.
   presentation.contLinkList = (args) => ({
     root: e(
       "ul",
       {},
       {
+        styles_: [
+          ss(uniq("link_list"), {
+            "": (s) => {
+              s.listStyle = "none";
+              s.padding = "0";
+              s.margin = "0";
+              s.display = "flex";
+              s.flexDirection = "column";
+              s.gap = pXS;
+            },
+          }),
+        ],
         children_: args.hrefs.map((h, i) =>
           e(
             "li",
@@ -964,9 +954,12 @@
               children_: [
                 e("a", { href: h, textContent: args.texts[i] }),
                 args.notes[i] ? e("span", { textContent: ` — ${args.notes[i]}` }, { styles_: [classMuted] }) : null,
-                args.pillTexts[i]
-                  ? presentation.leafPillLink({ text: args.pillTexts[i], href: args.pillHrefs[i] }).root
-                  : null,
+                args.pillTexts[i] ? " " : null,
+                !args.pillTexts[i]
+                  ? null
+                  : args.pillHrefs[i]
+                    ? presentation.leafPillLink({ text: args.pillTexts[i], href: args.pillHrefs[i] }).root
+                    : presentation.leafPill({ text: args.pillTexts[i] }).root,
               ],
             },
           ),
@@ -1071,8 +1064,23 @@
                 },
               )
             : args.label,
-          // The terms scoped to this part of the law, under its heading.
-          args.terms || null,
+          // The terms scoped to this part of the law, indented under its heading like its children.
+          args.terms
+            ? e(
+                "div",
+                {},
+                {
+                  styles_: [
+                    ss(uniq("toc_terms"), {
+                      "": (s) => {
+                        s.paddingLeft = pL;
+                      },
+                    }),
+                  ],
+                  children_: [args.terms],
+                },
+              )
+            : null,
           args.children.length ? e("ul", {}, { children_: args.children }) : null,
         ],
       },
@@ -1125,7 +1133,7 @@
                         s.textDecoration = "none";
                       },
                       ":hover": (s) => {
-                        s.textDecoration = "underline";
+                        s.color = varCAccent;
                       },
                     }),
                   ],

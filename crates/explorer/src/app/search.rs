@@ -25,7 +25,7 @@ thread_local!{
     };
 }
 
-const BATCH: usize = 20;
+pub(super) const BATCH: usize = 20;
 
 pub(super) async fn cache() -> Option<web_sys::Cache> {
     let storage = js::window().caches().ok()?;
@@ -232,6 +232,22 @@ pub(super) async fn show(q: String) {
     let Some(state) = current() else {
         return
     };
+    if let Some(scope) = list::CURRENT.with(|c| c.borrow().clone()) {
+        let lower = q.to_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().collect();
+        let matching: Vec<usize> =
+            (0 .. scope.entries.len())
+                .filter(|&i| words.iter().all(|w| scope.entries[i].text.contains(w)))
+                .collect();
+        let body = if matching.is_empty() {
+            note(&t("searchNone"))
+        } else {
+            list::growing(scope.clone(), Rc::new(matching))
+        };
+        state.slot.set_inner_html("");
+        state.slot.append_child(&stack(vec![within(&scope.label, q.trim()), body])).unwrap();
+        return;
+    }
     let d = data();
     let fail = |state: &PageState, e: String| {
         state.slot.set_inner_html("");
@@ -294,9 +310,7 @@ pub(super) async fn show(q: String) {
     }
     let mut parts = Vec::new();
     if let Some(w) = within {
-        parts.push(
-            par(vec![text(&format!("{}: {w} · ", t("searchIn"))), link(&t("searchAll"), &hash_of("", &q))]),
-        );
+        parts.push(self::within(&w, &q));
     }
     for (title, s) in [(t("searchNames"), names), (t("searchText"), in_text)] {
         let list = stack(vec![]);
@@ -309,4 +323,8 @@ pub(super) async fn show(q: String) {
 
 fn stale(generation: u64) -> bool {
     return GENERATION.with(|g| g.get()) != generation;
+}
+
+fn within(label: &str, q: &str) -> El {
+    return par(vec![text(&format!("{}: {label} · ", t("searchIn"))), link(&t("searchAll"), &hash_of("", q))]);
 }
