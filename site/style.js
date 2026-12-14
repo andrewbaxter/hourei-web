@@ -1071,6 +1071,8 @@
                 },
               )
             : args.label,
+          // The terms scoped to this part of the law, under its heading.
+          args.terms || null,
           args.children.length ? e("ul", {}, { children_: args.children }) : null,
         ],
       },

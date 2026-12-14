@@ -54,7 +54,7 @@ fn main() {
     Func { name: "contLinkList", args: &[("hrefs", ArrStr), ("texts", ArrStr), ("notes", ArrStr), ("pillTexts", ArrStr), ("pillHrefs", ArrStr)], rets: &[] },
     Func { name: "contDetails", args: &[("summary", Str), ("body", El), ("open", Bool)], rets: &[] },
     Func { name: "leafQuote", args: &[("cite", El), ("text", OptStr), ("note", OptEl)], rets: &[] },
-    Func { name: "contTocNode", args: &[("label", El), ("children", ArrEl), ("container", Bool)], rets: &[] },
+    Func { name: "contTocNode", args: &[("label", El), ("terms", OptEl), ("children", ArrEl), ("container", Bool)], rets: &[] },
     Func { name: "contTocRoot", args: &[("children", ArrEl)], rets: &[] },
     Func { name: "contStatuteElement", args: &[("status", Str), ("id", OptStr), ("button", OptEl), ("title", OptStr), ("titleHref", OptStr), ("text", OptEl), ("pills", ArrEl), ("anchor", OptEl), ("selected", Bool), ("panel", OptEl), ("children", ArrEl)], rets: &[] },
     Func { name: "contLeanPanel", args: &[], rets: &[] },

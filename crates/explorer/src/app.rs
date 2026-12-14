@@ -1369,6 +1369,17 @@ async fn route() {
                         Err(e) => break 'view_law note(&js::error_text(&e)),
                     };
 
+                fn terms(terms: &[horei_search::page::Gloss], label: &str) -> Option<El> {
+                    if terms.is_empty() {
+                        return None;
+                    }
+                    return Some(cont_details(ContDetailsArgs {
+                        summary: format!("{label} ({})", terms.len()),
+                        body: stack(terms.iter().map(|e| term_card(&e.name, &e.term, None, false)).collect()),
+                        open: false,
+                    }).root);
+                }
+
                 fn build(law_id: &str, n: &horei_search::page::Toc) -> El {
                     if n.status.is_some() {
                         let lab =
@@ -1382,12 +1393,14 @@ async fn route() {
                             );
                         return cont_toc_node(ContTocNodeArgs {
                             label: lab,
+                            terms: terms(&n.terms, &t("glossary")),
                             children: vec![],
                             container: false,
                         }).root;
                     }
                     return cont_toc_node(ContTocNodeArgs {
                         label: text(&n.label),
+                        terms: terms(&n.terms, &t("glossary")),
                         children: n.children.iter().map(|c| build(law_id, c)).collect(),
                         container: true,
                     }).root;
@@ -1404,22 +1417,8 @@ async fn route() {
                             ContTocRootArgs { children: page.toc.iter().map(|c| build(law_id, c)).collect() },
                         ).root,
                     ];
-                if !page.glossary.is_empty() {
-                    let groups = page.glossary.iter().map(|g| {
-                        let key: Vec<&str> = g.steps.iter().map(|s| s.label.as_str()).collect();
-                        return cont_details(ContDetailsArgs {
-                            summary: format!("{} ({})", if key.is_empty() {
-                                t("wholeLaw")
-                            } else {
-                                key.join(" › ")
-                            }, g.entries.len()),
-                            body: stack(
-                                g.entries.iter().map(|e| term_card(&e.name, &e.term, None, false)).collect(),
-                            ),
-                            open: false,
-                        }).root;
-                    }).collect();
-                    out.insert(1, section(&t("glossary"), stack(groups)));
+                if let Some(whole) = terms(&page.terms, &format!("{} · {}", t("glossary"), t("wholeLaw"))) {
+                    out.insert(1, whole);
                 }
                 break 'view_law stack(out);
             }

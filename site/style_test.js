@@ -72,6 +72,26 @@ document.addEventListener("DOMContentLoaded", () => {
           children: [
             p.contTocNode({
               label: txt("第一章　総則"),
+              terms: p.contDetails({
+                summary: "用語集 (2)",
+                body: stack([
+                  p.leafTermCard({
+                    term: "銀行",
+                    translation: "bank",
+                    href: "#concept",
+                    status: "defined",
+                    statusLabel: "定義あり",
+                  }).root,
+                  p.leafTermCard({
+                    term: "銀行業",
+                    translation: "banking business",
+                    href: "#concept",
+                    status: "defined",
+                    statusLabel: "定義あり",
+                  }).root,
+                ]),
+                open: true,
+              }).root,
               container: true,
               children: [art("partial", "第一条　（目的）"), art("cited", "第二条　（定義等）")],
             }).root,
