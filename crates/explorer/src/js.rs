@@ -169,10 +169,6 @@ async fn response_bytes(resp: &web_sys::Response) -> Result<Vec<u8>, JsValue> {
     return Ok(js_sys::Uint8Array::new(&buf).to_vec());
 }
 
-pub fn session_get(key: &str) -> Option<String> {
-    return window().session_storage().ok().flatten().and_then(|s| s.get_item(key).ok().flatten());
-}
-
 pub fn set_class(el: &El, class: &str, on: bool) {
     let _ = if on {
         el.class_list().add_1(class)

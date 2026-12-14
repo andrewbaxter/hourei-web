@@ -158,23 +158,6 @@ pub(super) struct Index {
     pub(super) root: Root,
 }
 
-pub(super) async fn index(d: &Data) -> Result<Rc<Index>, JsValue> {
-    if let Some(ix) = d.search.borrow().as_ref() {
-        return Ok(ix.clone());
-    }
-    let text = js::fetch_text(&content_url(&format!("{}{}", d.dir, horei_search::ROOT))).await?;
-    let root = Root::from_json(&text).map_err(|e| JsValue::from_str(&e))?;
-    let ix = Rc::new(Index {
-        root: root,
-        pages: RefCell::new(Pages::default()),
-        postings_url: content_url(&format!("{}{}", d.dir, horei_search::POSTINGS)),
-        docs_url: content_url(&format!("{}{}", d.dir, horei_search::DOCS)),
-        cache: cache().await,
-    });
-    *d.search.borrow_mut() = Some(ix.clone());
-    return Ok(ix);
-}
-
 pub(super) struct PageState {
     pub(super) input: El,
     pub(super) page: El,
@@ -253,7 +236,24 @@ pub(super) async fn show(q: String) {
         state.slot.set_inner_html("");
         state.slot.append_child(&note(&e)).unwrap();
     };
-    let ix = match index(&d).await {
+    let existing = d.search.borrow().clone();
+    let ix: Result<Rc<Index>, JsValue> = match existing {
+        Some(ix) => Ok(ix),
+        None => async {
+            let text = js::fetch_text(&content_url(&format!("{}{}", d.dir, horei_search::ROOT))).await?;
+            let root = Root::from_json(&text).map_err(|e| JsValue::from_str(&e))?;
+            let ix = Rc::new(Index {
+                root: root,
+                pages: RefCell::new(Pages::default()),
+                postings_url: content_url(&format!("{}{}", d.dir, horei_search::POSTINGS)),
+                docs_url: content_url(&format!("{}{}", d.dir, horei_search::DOCS)),
+                cache: cache().await,
+            });
+            *d.search.borrow_mut() = Some(ix.clone());
+            return Ok(ix);
+        }.await,
+    };
+    let ix = match ix {
         Ok(ix) => ix,
         Err(e) => {
             if !stale(generation) {

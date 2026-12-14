@@ -690,75 +690,44 @@
       },
     ),
   });
-  const varCExternal = vs(uniq("c_external"), "#6a3fa0", "#c5a3f0");
-  const varCDelegated = vs(uniq("c_delegated"), "#9a5b00", "#f0b860");
-  const termStatusColor = { open: varCDelegated, delegated: varCDelegated, external: varCExternal };
-  presentation.leafTermCard = (args) => {
-    const status = e("span", { textContent: args.statusLabel }, { styles_: [classPill] });
-    if (termStatusColor[args.status]) {
-      status.style.color = termStatusColor[args.status];
-      status.style.border = `1px solid ${termStatusColor[args.status]}`;
-      status.style.background = "transparent";
-    }
-    return {
-      root: e(
-        "span",
-        {},
-        {
-          styles_: [
-            ss(uniq("term_card"), {
-              "": (s) => {
-                s.display = "block";
-                s.fontSize = ".85rem";
-                s.margin = `${pXS} 0`;
-                s.paddingLeft = pS;
-                s.borderLeft = `2px solid ${varCLine}`;
-              },
-              " > .head": (s) => {
-                s.display = "flex";
-                s.gap = pS;
-                s.alignItems = "baseline";
-                s.flexWrap = "wrap";
-              },
-              " > .head > a.term": (s) => {
-                s.fontWeight = "600";
-              },
-            }),
-          ],
-          children_: [
+  // One item in every list of concepts and statements (defined by, used by, part of, applied by, a
+  // glossary, a question's terms): an optional name, then labelled rows ("From: …", "Text: …").
+  presentation.leafEntry = (args) => ({
+    root: e(
+      "div",
+      {},
+      {
+        styles_: [
+          ss(uniq("entry"), {
+            "": (s) => {
+              s.margin = `${pXS} 0`;
+              s.paddingLeft = pS;
+              s.borderLeft = `2px solid ${varCLine}`;
+            },
+            " > .name": (s) => {
+              s.fontWeight = "600";
+            },
+            " > .row": (s) => {
+              s.fontSize = ".9rem";
+            },
+            " > .row > .label": (s) => {
+              s.color = varCMuted;
+            },
+          }),
+        ],
+        children_: [
+          args.name ? e("div", { className: "name" }, { children_: [args.name] }) : null,
+          ...args.labels.map((l, i) =>
             e(
-              "span",
-              { className: "head" },
-              {
-                children_: [
-                  e("a", { className: "term", href: args.href, textContent: args.term }),
-                  args.translation ? e("span", { textContent: args.translation }, { styles_: [classMuted] }) : null,
-                  status,
-                  args.cite,
-                ],
-              },
+              "div",
+              { className: "row" },
+              { children_: [e("span", { className: "label", textContent: `${l}: ` }), args.values[i]] },
             ),
-            args.note
-              ? e(
-                  "span",
-                  { textContent: args.note },
-                  {
-                    styles_: [
-                      classMuted,
-                      ss(uniq("term_note"), {
-                        "": (s) => {
-                          s.display = "block";
-                        },
-                      }),
-                    ],
-                  },
-                )
-              : null,
-          ],
-        },
-      ),
-    };
-  };
+          ),
+        ],
+      },
+    ),
+  });
   presentation.leafCodeInline = (args) => ({ root: e("code", { textContent: args.text }) });
   const classPre = ss(uniq("pre"), {
     "": (s) => {
@@ -855,33 +824,33 @@
 
   // ---- data display -------------------------------------------------------
 
-  presentation.leafCoverageBar = (args) => {
-    const total = args.cited + args.covered + args.partial + args.none || 1;
-    const seg = (n, color) =>
-      Object.assign(e("span"), { style: `display:block;height:100%;width:${(100 * n) / total}%;background:${color}` });
-    return {
-      root: e(
-        "span",
-        { title: args.title },
-        {
-          styles_: [
-            ss(uniq("bar"), {
-              "": (s) => {
-                s.display = "inline-flex";
-                s.width = "12rem";
-                s.height = ".6rem";
-                s.borderRadius = "3px";
-                s.overflow = "hidden";
-                s.verticalAlign = "middle";
-                s.background = varCNone;
-              },
-            }),
-          ],
-          children_: [seg(args.cited, varCCited), seg(args.covered, varCCovered), seg(args.partial, varCPartial)],
-        },
-      ),
-    };
-  };
+  // A law's coverage: the share of its provisions that are encoded.
+  presentation.leafCoverageBar = (args) => ({
+    root: e(
+      "span",
+      {},
+      {
+        styles_: [
+          ss(uniq("bar"), {
+            "": (s) => {
+              s.display = "inline-flex";
+              s.width = "10rem";
+              s.height = ".6rem";
+              s.borderRadius = "3px";
+              s.overflow = "hidden";
+              s.verticalAlign = "middle";
+              s.background = varCNone;
+            },
+          }),
+        ],
+        children_: [
+          Object.assign(e("span"), {
+            style: `display:block;height:100%;width:${(100 * args.done) / args.total}%;background:${varCCited}`,
+          }),
+        ],
+      },
+    ),
+  });
   // A coverage status in a list (the table of contents): the gutter marker's icon, not a button.
   presentation.leafStatusDot = (args) => {
     const [name, filled] = statusIconOf(args.status);
@@ -889,6 +858,16 @@
     root.style.color = args.status === "none" ? varCMuted : statusColor[args.status];
     root.style.marginRight = pS;
     return { root };
+  };
+  // An empty header extends the one before it over its column ("Law" over name and kind).
+  const headerCells = (headers) => {
+    /** @type {HTMLTableCellElement[]} */
+    const out = [];
+    for (const h of headers) {
+      if (h === "" && out.length) out[out.length - 1].colSpan += 1;
+      else out.push(/** @type {HTMLTableCellElement} */ (e("th", { textContent: h })));
+    }
+    return out;
   };
   presentation.contTable = (args) => ({
     root: e(
@@ -909,11 +888,7 @@
           }),
         ],
         children_: [
-          e(
-            "thead",
-            {},
-            { children_: [e("tr", {}, { children_: args.headers.map((h) => e("th", { textContent: h })) })] },
-          ),
+          e("thead", {}, { children_: [e("tr", {}, { children_: headerCells(args.headers) })] }),
           e(
             "tbody",
             {},
@@ -927,47 +902,6 @@
       },
     ),
   });
-  // Every list of concepts on a page (filled in by, built from, used in, part of, applied by): one
-  // row each, its title, where it sits in the law, and an optional pill.
-  presentation.contLinkList = (args) => ({
-    root: e(
-      "ul",
-      {},
-      {
-        styles_: [
-          ss(uniq("link_list"), {
-            "": (s) => {
-              s.listStyle = "none";
-              s.padding = "0";
-              s.margin = "0";
-              s.display = "flex";
-              s.flexDirection = "column";
-              s.gap = pXS;
-            },
-          }),
-        ],
-        children_: args.hrefs.map((h, i) =>
-          e(
-            "li",
-            {},
-            {
-              children_: [
-                e("a", { href: h, textContent: args.texts[i] }),
-                args.notes[i] ? e("span", { textContent: ` — ${args.notes[i]}` }, { styles_: [classMuted] }) : null,
-                args.pillTexts[i] ? " " : null,
-                !args.pillTexts[i]
-                  ? null
-                  : args.pillHrefs[i]
-                    ? presentation.leafPillLink({ text: args.pillTexts[i], href: args.pillHrefs[i] }).root
-                    : presentation.leafPill({ text: args.pillTexts[i] }).root,
-              ],
-            },
-          ),
-        ),
-      },
-    ),
-  });
-
   // A group that can be folded away: open unless it is long.
   presentation.contDetails = (args) => ({
     root: e(
@@ -990,36 +924,6 @@
   });
 
   // ---- statute --------------------------------------------------------------
-
-  // A statement quoted where it is used: its citation (a link to it), its text, and how it bears on the page.
-  presentation.leafQuote = (args) => ({
-    root: e(
-      "blockquote",
-      {},
-      {
-        styles_: [
-          ss(uniq("quote"), {
-            "": (s) => {
-              s.margin = `${pS} 0`;
-              s.paddingLeft = pM;
-              s.borderLeft = `2px solid ${varCLine}`;
-            },
-            " > .cite": (s) => {
-              s.display = "flex";
-              s.gap = pS;
-              s.alignItems = "baseline";
-              s.flexWrap = "wrap";
-              s.fontSize = ".85rem";
-            },
-          }),
-        ],
-        children_: [
-          e("div", { className: "cite" }, { children_: [args.cite, args.note] }),
-          args.text ? e("div", { textContent: args.text }) : null,
-        ],
-      },
-    ),
-  });
 
   presentation.contTocRoot = (args) => ({
     root: e(
@@ -1259,6 +1163,7 @@
   });
   presentation.classNeeded = () => ({ value: classNeeded });
   presentation.classHidden = () => ({ value: classHidden });
+  // One question: whom or what it is about, the concept asked, how the law qualifies it, the input.
   presentation.contFormField = (args) => ({
     root: e(
       "div",
@@ -1271,61 +1176,49 @@
               s.padding = `${pXS} ${pS}`;
               s.borderRadius = radius;
             },
-            " > label": (s) => {
-              s.display = "block";
+            " > .context": (s) => {
+              s.color = varCMuted;
+              s.fontSize = ".8rem";
+            },
+            " > .heading": (s) => {
+              s.fontWeight = "600";
             },
           }),
         ],
         children_: [
-          e(
-            "label",
-            {},
-            {
-              children_: [
-                document.createTextNode(args.name),
-                args.doc
-                  ? e(
-                      "span",
-                      { textContent: args.doc },
-                      {
-                        styles_: [
-                          classMuted,
-                          ss(uniq("field_doc"), {
-                            "": (s) => {
-                              s.display = "block";
-                              s.fontSize = ".85rem";
-                            },
-                          }),
-                        ],
-                      },
-                    )
-                  : null,
-              ],
-            },
-          ),
-          ...args.terms,
-          args.source
-            ? e(
-                "div",
-                {},
-                {
-                  styles_: [
-                    classMuted,
-                    ss(uniq("field_source"), {
-                      "": (s) => {
-                        s.fontSize = ".8rem";
-                      },
-                    }),
-                  ],
-                  children_: [args.source],
-                },
-              )
-            : null,
+          args.context ? e("div", { className: "context", textContent: args.context }) : null,
+          e("div", { className: "heading" }, { children_: [args.heading] }),
+          ...args.details,
           args.control,
         ],
       },
     ),
   });
+  // A statement's text quoted under a question: three lines, the rest on click.
+  presentation.leafQuoteText = (args) => {
+    const root = e(
+      "span",
+      { textContent: args.text, title: args.text },
+      {
+        styles_: [
+          ss(uniq("quote_text"), {
+            "": (s) => {
+              s.display = "-webkit-box";
+              s.webkitBoxOrient = "vertical";
+              s.webkitLineClamp = "3";
+              s.overflow = "hidden";
+              s.cursor = "pointer";
+            },
+            ".open": (s) => {
+              s.webkitLineClamp = "unset";
+            },
+          }),
+        ],
+      },
+    );
+    root.addEventListener("click", () => root.classList.toggle("open"));
+    return { root };
+  };
   const classControl = ss(uniq("control"), {
     "": (s) => {
       s.marginTop = pXS;
@@ -1361,74 +1254,6 @@
         step: args.kind === "number" ? "1" : undefined,
       },
       { styles_: [classControl] },
-    ),
-  });
-  presentation.inputTextArea = (args) => ({
-    root: e(
-      "textarea",
-      { placeholder: args.placeholder, rows: args.rows },
-      {
-        styles_: [
-          classControl,
-          ss(uniq("textarea"), {
-            "": (s) => {
-              s.width = "100%";
-              s.maxWidth = "48rem";
-              s.boxSizing = "border-box";
-            },
-          }),
-        ],
-      },
-    ),
-  });
-  presentation.contFieldset = (args) => ({
-    root: e(
-      "fieldset",
-      { "data-path": args.path },
-      {
-        styles_: [
-          ss(uniq("fieldset"), {
-            "": (s) => {
-              s.border = `1px solid ${varCLine}`;
-              s.borderRadius = radius;
-              s.margin = `${pS} 0`;
-              s.padding = `${pS} ${pM}`;
-            },
-            " > legend": (s) => {
-              s.fontWeight = "600";
-            },
-          }),
-        ],
-        children_: [
-          e(
-            "legend",
-            {},
-            {
-              children_: [
-                document.createTextNode(`${args.legend} `),
-                args.tag ? e("span", { textContent: args.tag }, { styles_: [classMuted] }) : null,
-              ],
-            },
-          ),
-          args.doc
-            ? e(
-                "div",
-                { textContent: args.doc },
-                {
-                  styles_: [
-                    classMuted,
-                    ss(uniq("fieldset_doc"), {
-                      "": (s) => {
-                        s.fontSize = ".85rem";
-                      },
-                    }),
-                  ],
-                },
-              )
-            : null,
-          ...args.children,
-        ],
-      },
     ),
   });
   presentation.contListEditor = (args) => {
@@ -1509,31 +1334,10 @@
                     },
                   }),
         ],
-        children_: [
-          e("h3", { textContent: args.title }),
-          ...args.lines.map((l) =>
-            e(
-              "p",
-              {},
-              {
-                styles_: [
-                  classMuted,
-                  ss(uniq("result_line"), {
-                    "": (s) => {
-                      s.margin = `${pXS} 0`;
-                    },
-                  }),
-                ],
-                children_: [l],
-              },
-            ),
-          ),
-        ],
+        children_: [e("h3", { textContent: args.title })],
       },
     ),
   });
-
-  // ---- chat -----------------------------------------------------------------------
 
   presentation.leafLabelled = (args) => ({
     root: e(
@@ -1551,93 +1355,6 @@
           }),
         ],
         children_: [document.createTextNode(args.label), args.control],
-      },
-    ),
-  });
-  presentation.contChat = (args) => ({
-    root: e(
-      "div",
-      {},
-      {
-        children_: [
-          e("p", {}, { children_: args.controls }),
-          args.log,
-          e(
-            "p",
-            {},
-            {
-              styles_: [
-                ss(uniq("chat_send_row"), {
-                  "": (s) => {
-                    s.display = "flex";
-                    s.gap = pS;
-                    s.alignItems = "flex-start";
-                    s.flexWrap = "wrap";
-                  },
-                }),
-              ],
-              children_: [args.input, args.send, args.status],
-            },
-          ),
-        ],
-      },
-    ),
-  });
-  // The chat log is a contStack the app appends messages to; this class makes it scroll.
-  const classChatLog = ss(uniq("chat_log"), {
-    "": (s) => {
-      s.border = `1px solid ${varCLine}`;
-      s.borderRadius = radius;
-      s.padding = pS;
-      s.minHeight = "8rem";
-      s.maxHeight = "60vh";
-      s.overflowY = "auto";
-    },
-  });
-  presentation.classChatLog = () => ({ value: classChatLog });
-  presentation.leafChatMessage = (args) => ({
-    root: e(
-      "div",
-      {},
-      {
-        styles_: [
-          ss(uniq("msg"), {
-            "": (s) => {
-              s.margin = `${pS} 0`;
-            },
-            " .body": (s) => {
-              s.whiteSpace = "pre-wrap";
-            },
-          }),
-          args.role === "user"
-            ? ss(uniq("msg_user"), {
-                " .body": (s) => {
-                  s.color = varCAccent;
-                },
-              })
-            : ss(uniq("msg_assistant"), {}),
-        ],
-        children_: [
-          e("span", { textContent: args.who }, { styles_: [classMuted] }),
-          Object.assign(args.body, { className: `${args.body.className} body` }),
-        ],
-      },
-    ),
-  });
-  presentation.leafChatToolNote = (args) => ({
-    root: e(
-      "div",
-      { textContent: args.text },
-      {
-        styles_: [
-          classMuted,
-          ss(uniq("tool_note"), {
-            "": (s) => {
-              s.fontSize = ".8rem";
-              s.marginLeft = pL;
-            },
-          }),
-        ],
       },
     ),
   });

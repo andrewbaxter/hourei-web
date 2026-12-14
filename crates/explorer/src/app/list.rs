@@ -21,29 +21,22 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub(super) fn concept(d: &Data, r: &horei_search::page::Ref, pill: Option<String>) -> Self {
+    pub(super) fn concept(d: &Data, r: &horei_search::page::Ref) -> Self {
         let title = concept::ref_title(r);
-        let place = concept::cite_label(d, r);
-        let mut text = vec![title.clone(), place.clone(), r.name.clone()];
+        let mut text = vec![title, concept::cite_label(d, r), r.name.clone()];
         if let Some(term) = &r.term {
             text.push(term.source.clone());
             text.extend(term.translations.iter().map(|(_, s)| s.clone()));
         }
-        text.extend(pill.clone());
         return Entry {
-            item: Item::Concept {
-                href: concept_href(&r.name),
-                title: title,
-                place: place,
-                pill: pill,
-            },
+            item: Item::Concept(r.clone()),
             text: text.join("\n").to_lowercase(),
         };
     }
 
-    pub(super) fn quote(el: El, text: &str) -> Self {
+    pub(super) fn element(el: El, text: &str) -> Self {
         return Entry {
-            item: Item::Quote(el),
+            item: Item::Element(el),
             text: text.to_lowercase(),
         };
     }
@@ -85,13 +78,8 @@ pub(super) fn growing(scope: Rc<Scope>, shown: Rc<Vec<usize>>) -> El {
 }
 
 enum Item {
-    Concept {
-        href: String,
-        title: String,
-        place: String,
-        pill: Option<String>,
-    },
-    Quote(El),
+    Concept(horei_search::page::Ref),
+    Element(El),
 }
 
 pub(super) fn page(heading: &str, label: String, entries: Vec<Entry>) -> El {
@@ -121,32 +109,30 @@ pub(super) fn preview(heading: &str, entries: &[Entry], all_href: &str) -> Optio
 }
 
 fn render(entries: &[&Entry]) -> El {
-    let mut out = Vec::new();
-    let mut run: Vec<(&str, &str, &str, Option<&str>)> = Vec::new();
-    let flush = |run: &mut Vec<(&str, &str, &str, Option<&str>)>, out: &mut Vec<El>| {
-        if run.is_empty() {
-            return;
-        }
-        out.push(cont_link_list(ContLinkListArgs {
-            hrefs: run.iter().map(|x| x.0.to_string()).collect(),
-            texts: run.iter().map(|x| x.1.to_string()).collect(),
-            notes: run.iter().map(|x| x.2.to_string()).collect(),
-            pill_texts: run.iter().map(|x| x.3.unwrap_or_default().to_string()).collect(),
-            pill_hrefs: run.iter().map(|_| String::new()).collect(),
-        }).root);
-        run.clear();
-    };
-    for e in entries {
-        match &e.item {
-            Item::Quote(el) => {
-                flush(&mut run, &mut out);
-                out.push(el.clone());
-            },
-            Item::Concept { href, title, place, pill } => run.push((href, title, place, pill.as_deref())),
-        }
-    }
-    flush(&mut run, &mut out);
-    return stack(out);
+    let d = data();
+    return stack(entries.iter().map(|e| match &e.item {
+        Item::Element(el) => el.clone(),
+        Item::Concept(r) => {
+            let from = 'place_link: {
+                if r.place.law_id.is_empty() {
+                    break 'place_link text(&t("library"));
+                }
+                let label = concept::cite_label(&d, r);
+                match r.place.path() {
+                    Some(p) => concept::statement_link(&d, &label, &r.place.law_id, p),
+                    None if d.has_snapshot(&r.place.law_id) => link(&label, &law_href(&r.place.law_id, None)),
+                    None => inline(
+                        vec![
+                            link(&label, &egov_href(&r.place.law_id)),
+                            text(" "),
+                            note_inline(&t("notInCorpus")),
+                        ],
+                    ),
+                }
+            };
+            entry(Some(link(&concept::ref_title(r), &concept_href(&r.name))), vec![(t("from"), from)])
+        },
+    }).collect());
 }
 
 pub(super) struct Scope {

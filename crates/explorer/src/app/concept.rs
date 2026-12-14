@@ -9,6 +9,11 @@ use {
     super::*,
 };
 
+pub(super) fn bare_name(name: &str) -> String {
+    let s = short(name);
+    return s.strip_prefix('«').and_then(|x| x.strip_suffix('»')).unwrap_or(s).to_string();
+}
+
 pub(super) fn cite_label(d: &Data, r: &Ref) -> String {
     if r.place.law_id.is_empty() {
         return short(&r.name).to_string();
@@ -19,40 +24,68 @@ pub(super) fn cite_label(d: &Data, r: &Ref) -> String {
     };
 }
 
+pub(super) fn coverage_mark(encoded: bool) -> El {
+    let (status, label) = if encoded {
+        ("cited", t("encoded"))
+    } else {
+        ("none", t("none"))
+    };
+    return inline(vec![leaf_status_dot(LeafStatusDotArgs { status: status.into() }).root, text(&label)]);
+}
+
 pub(super) fn defined_entries(d: &Data, card: &Card, decl: &horei_api::DeclExport) -> Vec<list::Entry> {
     let mut out = Vec::new();
+    let applied = decl.applies.as_ref();
+    let wording = match applied {
+        Some(a) if !a.readings.is_empty() => {
+            let parts: Vec<String> =
+                a.readings.iter().map(|(from, to)| format!("「{from}」{}「{to}」", t("whereIs"))).collect();
+            format!("({} {})", t("where"), parts.join(", "))
+        },
+        _ => String::new(),
+    };
+    let is_applied = |law_id: &str, path: &str| applied.is_some_and(|a| a.law_id == law_id && a.path == path);
+    let from = |label: &str, law_id: &str, path: &str| {
+        let mut parts = vec![statement_link(d, label, law_id, path)];
+        if is_applied(law_id, path) && !wording.is_empty() {
+            parts.push(text(&format!(" {wording}")));
+        }
+        return inline(parts);
+    };
     for q in &card.quotes {
         let label = format!("{} {}", law_title(d, &q.law_id), q.path);
-        out.push(list::Entry::quote(leaf_quote(LeafQuoteArgs {
-            cite: statement_link(d, &label, &q.law_id, &q.path),
-            text: q.text.clone(),
-            note: None,
-        }).root, &format!("{label}\n{}", q.text.as_deref().unwrap_or(""))));
+        let mut rows = vec![(t("from"), from(&label, &q.law_id, &q.path))];
+        rows.extend(q.text.as_ref().map(|x| (t("text"), text(x))));
+        out.push(
+            list::Entry::element(
+                entry(None, rows),
+                &format!("{label}\n{}\n{wording}", q.text.as_deref().unwrap_or("")),
+            ),
+        );
     }
-    if let Some(a) = &decl.applies {
+    if let Some(a) = applied.filter(|a| !card.quotes.iter().any(|q| q.law_id == a.law_id && q.path == a.path)) {
         let label = format!("{} {}", law_title(d, &a.law_id), a.path);
-        let readings: Vec<String> = a.readings.iter().map(|(from, to)| format!("「{from}」→「{to}」")).collect();
-        let readings = readings.join("　");
-        out.push(list::Entry::quote(leaf_quote(LeafQuoteArgs {
-            cite: statement_link(d, &label, &a.law_id, &a.path),
-            text: (!readings.is_empty()).then(|| readings.clone()),
-            note: Some(note_inline(&t("applies"))),
-        }).root, &format!("{label}\n{readings}\n{}", t("applies"))));
+        out.push(
+            list::Entry::element(
+                entry(None, vec![(t("from"), from(&label, &a.law_id, &a.path))]),
+                &format!("{label}\n{wording}"),
+            ),
+        );
     }
-    let mut refs: Vec<(Ref, Option<String>)> = card.uses.iter().map(|r| (r.clone(), None)).collect();
-    for x in &card.defined_by {
-        let pill = Some(match (x.role, x.part) {
-            (DefinitionRole::Reading, _) => t("readingPill"),
-            (DefinitionRole::FillIn, false) => t("fillsIn"),
-            (DefinitionRole::FillIn, true) => t("fillsInPart"),
-        });
-        match refs.iter_mut().find(|(r, _)| r.name == x.r.name) {
-            Some(row) => row.1 = pill,
-            None => refs.push((x.r.clone(), pill)),
+    let mut refs: Vec<Ref> = card.uses.clone();
+    for x in card.defined_by.iter().filter(|x| x.role == DefinitionRole::FillIn) {
+        if !refs.iter().any(|r| r.name == x.r.name) {
+            refs.push(x.r.clone());
         }
     }
-    out.extend(sorted(refs).into_iter().map(|(r, pill)| list::Entry::concept(d, &r, pill)));
+    out.extend(sorted(refs).iter().map(|r| list::Entry::concept(d, r)));
     return out;
+}
+
+pub(super) fn interpretation_entries(d: &Data, card: &Card) -> Vec<list::Entry> {
+    let refs: Vec<Ref> =
+        card.defined_by.iter().filter(|x| x.role == DefinitionRole::Reading).map(|x| x.r.clone()).collect();
+    return sorted(refs).iter().map(|r| list::Entry::concept(d, r)).collect();
 }
 
 pub(super) fn law_title(d: &Data, law_id: &str) -> String {
@@ -73,38 +106,24 @@ pub(super) fn place_crumbs(d: &Data, place: &Place) -> Vec<El> {
 }
 
 pub(super) fn ref_title(r: &Ref) -> String {
-    let Some(term) = &r.term else {
-        return short(&r.name).to_string();
+    return match &r.term {
+        Some(term) => term_name(term),
+        None => bare_name(&r.name),
     };
-    if js::locale_en() {
-        if let Some((_, s)) = term.translations.iter().find(|(l, _)| l == "en") {
-            return s.clone();
-        }
-    }
-    return term.source.clone();
 }
 
-pub(super) fn sorted<T>(mut items: Vec<(Ref, T)>) -> Vec<(Ref, T)> {
-    items.sort_by(|(a, _), (b, _)| {
+pub(super) fn sorted(mut items: Vec<Ref>) -> Vec<Ref> {
+    items.sort_by(|a, b| {
         return (&a.place.law_id, &a.place.order, &a.name).cmp(&(&b.place.law_id, &b.place.order, &b.name));
     });
     return items;
 }
 
-fn statement_link(d: &Data, label: &str, law_id: &str, path: &str) -> El {
+pub(super) fn statement_link(d: &Data, label: &str, law_id: &str, path: &str) -> El {
     if d.has_snapshot(law_id) {
         return link(label, &law_href(law_id, Some(path)));
     }
     return inline(vec![link(label, &egov_href(law_id)), text(" "), note_inline(&t("notInCorpus"))]);
-}
-
-pub(super) fn status_note(status: TermStatus) -> Option<String> {
-    return match status {
-        TermStatus::Defined => None,
-        TermStatus::OpenTextured => Some(t("termNoteOpen")),
-        TermStatus::Delegated => Some(t("termNoteDelegated")),
-        TermStatus::External => Some(t("termNoteExternal")),
-    };
 }
 
 pub(super) fn steps_crumbs(d: &Data, law_id: &str, steps: &[Step]) -> Vec<El> {
@@ -115,18 +134,21 @@ pub(super) fn steps_crumbs(d: &Data, law_id: &str, steps: &[Step]) -> Vec<El> {
     return out;
 }
 
-pub(super) fn used_entries(d: &Data, card: &Card) -> Vec<list::Entry> {
-    let mut users: Vec<(Ref, Option<String>)> = card.used_by.iter().map(|r| (r.clone(), None)).collect();
-    for x in &card.defines {
-        let pill = Some(t(if x.part {
-            "filledHerePart"
-        } else {
-            "filledHere"
-        }));
-        match users.iter_mut().find(|(r, _)| r.name == x.r.name) {
-            Some(row) => row.1 = pill,
-            None => users.push((x.r.clone(), pill)),
+pub(super) fn term_name(term: &horei_api::Term) -> String {
+    if js::locale_en() {
+        if let Some((_, s)) = term.translations.iter().find(|(l, s)| l == "en" && *s != term.source) {
+            return format!("{s} ({})", term.source);
         }
     }
-    return sorted(users).into_iter().map(|(r, pill)| list::Entry::concept(d, &r, pill)).collect();
+    return term.source.clone();
+}
+
+pub(super) fn used_entries(d: &Data, card: &Card) -> Vec<list::Entry> {
+    let mut users: Vec<Ref> = card.used_by.clone();
+    for x in &card.defines {
+        if !users.iter().any(|r| r.name == x.r.name) {
+            users.push(x.r.clone());
+        }
+    }
+    return sorted(users).iter().map(|r| list::Entry::concept(d, r)).collect();
 }

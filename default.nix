@@ -232,7 +232,7 @@ let
       }
       ''
         mkdir assets
-        cp ${./site}/index_test.html ${./site}/style.js ${./site}/style_test.js ${./site}/style_export.d.ts ${./site}/ai.js assets/
+        cp ${./site}/index_test.html ${./site}/style.js ${./site}/style_test.js ${./site}/style_export.d.ts assets/
         cp ${./site}/icons.js ${iconFont}/icons.woff2 ${iconFont}/icons-LICENSE.txt assets/
         cp -r ${horeiWasm}/pkg assets/pkg
         chmod -R u+w assets
@@ -244,7 +244,6 @@ let
         substituteInPlace $out/index.html \
           --replace-fail 'src="icons.js"' "src=\"_/$H/icons.js\"" \
           --replace-fail 'src="style.js"' "src=\"_/$H/style.js\"" \
-          --replace-fail 'src="ai.js"' "src=\"_/$H/ai.js\"" \
           --replace-fail '"./pkg/' "\"./_/$H/pkg/"
         find $out -type f \( -name '*.html' -o -name '*.js' -o -name '*.json' -o -name '*.wasm' -o -name '*.css' -o -name '*.svg' -o -name '*.ts' \) -print0 |
           while IFS= read -r -d "" f; do
