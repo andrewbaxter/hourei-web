@@ -154,6 +154,19 @@ pub fn js_set(obj: &js_sys::Object, key: &str, v: JsValue) {
 
 pub type Listener = Closure<dyn FnMut(web_sys::Event)>;
 
+pub fn local_get(key: &str) -> Option<String> {
+    return window().local_storage().ok().flatten().and_then(|s| s.get_item(key).ok().flatten());
+}
+
+pub fn local_set(key: &str, value: Option<&str>) {
+    if let Some(s) = window().local_storage().ok().flatten() {
+        let _ = match value {
+            Some(v) => s.set_item(key, v),
+            None => s.remove_item(key),
+        };
+    }
+}
+
 pub fn locale_en() -> bool {
     return window().navigator().language().map(|l| l.to_lowercase().starts_with("en")).unwrap_or(false);
 }

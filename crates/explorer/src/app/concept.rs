@@ -135,12 +135,16 @@ pub(super) fn steps_crumbs(d: &Data, law_id: &str, steps: &[Step]) -> Vec<El> {
 }
 
 pub(super) fn term_name(term: &horei_api::Term) -> String {
+    let original = match &term.context {
+        Some(c) => format!("{}（{c}）", term.source),
+        None => term.source.clone(),
+    };
     if js::locale_en() {
         if let Some((_, s)) = term.translations.iter().find(|(l, s)| l == "en" && *s != term.source) {
-            return format!("{s} ({})", term.source);
+            return format!("{s} ({original})");
         }
     }
-    return term.source.clone();
+    return original;
 }
 
 pub(super) fn used_entries(d: &Data, card: &Card) -> Vec<list::Entry> {

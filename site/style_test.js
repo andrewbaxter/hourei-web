@@ -310,6 +310,20 @@ document.addEventListener("DOMContentLoaded", () => {
       );
       return stack([
         p.pageTitle({ title: "判定フォーム" }).root,
+        p.contSection({
+          title: "当事者",
+          body: stack([
+            p.contPar({
+              children: [
+                txt("A — 登録申請者 "),
+                p.leafPill({ text: "自分" }).root,
+                txt(" "),
+                p.inputButton({ text: "自分ではない", primary: false }).root,
+              ],
+            }).root,
+            p.contPar({ children: [txt("B — Aの役員（それぞれ）")] }).root,
+          ]),
+        }).root,
         field(null, txt("基準日"), p.inputText({ kind: "date", size: 0 }).root, "基準日", true),
         field("登録申請者", txt("種別"), sel(["個人", "内国法人", "外国法人"], "未入力"), "x.人.種別", true, [
           ["概念", link("法人", "#concept")],

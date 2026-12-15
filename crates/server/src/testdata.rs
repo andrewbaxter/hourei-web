@@ -20,6 +20,7 @@ pub const VIEW: &str = "令和六年改正";
 fn decl(name: &str, body: Expr, deps: &[&str], source: &str, path: Option<&str>) -> DeclExport {
     return DeclExport {
         applies: None,
+        aspects: vec![],
         defines: vec![],
         deps: deps.iter().map(|d| d.to_string()).collect(),
         doc: Some(format!("doc of {name}")),
@@ -35,6 +36,7 @@ fn decl(name: &str, body: Expr, deps: &[&str], source: &str, path: Option<&str>)
         kind: "def".into(),
         module: "Law.L1".into(),
         name: name.into(),
+        party: false,
         provision: path.map(|p| Provision {
             instrument: instrument(),
             article: p.into(),
