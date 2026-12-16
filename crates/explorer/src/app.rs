@@ -1,5 +1,6 @@
 mod concept;
 mod list;
+mod relational;
 
 #[cfg(test)]
 mod result_tests {
@@ -58,7 +59,6 @@ use {
         FieldKind,
         FormField,
         Instrument,
-        TermStatus,
         Value,
     },
     horei_eval::{
@@ -887,6 +887,69 @@ fn render_field(
             }
             cont_control_group(ContControlGroupArgs { children: vec![sel, editor.root] }).root
         },
+        FieldKind::Ref { kind, party } => 'control: {
+            let Some(ents) = relational::ENTITIES.with(|e| e.borrow().clone()) else {
+                break 'control note(kind);
+            };
+            if *party {
+                ents.parties.borrow_mut().insert(kind.to_string());
+            }
+            ents.relabel();
+            let mut known: Vec<(String, String)> =
+                ents
+                    .named
+                    .borrow()
+                    .iter()
+                    .filter(|(_, (_, k))| k == kind)
+                    .map(|(id, (label, _))| (id.to_string(), label.clone()))
+                    .collect();
+            known.extend(
+                ents
+                    .kinds
+                    .borrow()
+                    .iter()
+                    .filter(|(_, k)| *k == kind)
+                    .map(|(id, _)| (id.to_string(), ents.label(*id))),
+            );
+            let new_label = if js::locale_en() {
+                format!("another ({})", concept::bare_name(kind))
+            } else {
+                format!("その他の{}", concept::bare_name(kind))
+            };
+            let mut opts: Vec<(&str, String)> = known.iter().map(|(v, l)| (v.as_str(), l.clone())).collect();
+            opts.push(("new", new_label));
+            let sel_slot: Rc<RefCell<Option<El>>> = Rc::new(RefCell::new(None));
+            let sel = {
+                let (ents, kind, set, sel_slot) = (ents.clone(), kind.to_string(), set.clone(), sel_slot.clone());
+                select(&opts, true, move |v| {
+                    if v != "new" {
+                        set(v.parse::<u64>().ok().map(relational::ref_value));
+                        return;
+                    }
+                    let id = ents.kinds.borrow().keys().next_back().map(|k| k + 1).unwrap_or(0);
+                    ents.kinds.borrow_mut().insert(id, kind.clone());
+                    ents.relabel();
+                    if let Some(sel) = sel_slot.borrow().as_ref() {
+                        if let Ok(o) = js::document().create_element("option") {
+                            let _ = o.set_attribute("value", &id.to_string());
+                            o.set_text_content(Some(&ents.label(id)));
+                            let _ = sel.append_child(&o);
+                        }
+                        js::set_input_value(sel, &id.to_string());
+                    }
+                    set(Some(relational::ref_value(id)));
+                    if let Some(f) = ents.changed.borrow().clone() {
+                        f();
+                    }
+                })
+            };
+            *sel_slot.borrow_mut() = Some(sel.clone());
+            if let Some(id) = initial.as_ref().and_then(relational::ref_id) {
+                js::set_input_value(&sel, &id.to_string());
+                set(Some(relational::ref_value(id)));
+            }
+            sel
+        },
         FieldKind::Record { ty, fields, party, term } => {
             let index =
                 path
@@ -973,13 +1036,7 @@ fn render_field(
         },
     };
     let term =
-        |ft: &horei_api::FieldTerm| inline(
-            vec![
-                link(&concept::term_name(&ft.term), &concept_href(&ft.decl)),
-                text(" "),
-                concept::coverage_mark(ft.term.status == TermStatus::Defined),
-            ],
-        );
+        |ft: &horei_api::FieldTerm| inline(vec![link(&concept::term_name(&ft.term), &concept_href(&ft.decl))]);
     let direct: Vec<&horei_api::FieldTerm> = f.terms.iter().filter(|x| x.direct).collect();
     let asked_as = match direct.as_slice() {
         [only] => Some(only.decl.clone()),
@@ -1007,34 +1064,54 @@ fn render_field(
             } else {
                 s.clone()
             });
-            let (pre, post): (String, String) = match (en, shape, s) {
-                (true, "predicate", Some(s)) => (format!("Is it true that {s} "), "?".into()),
-                (true, "predicate", None) => ("Is this the case: ".into(), "?".into()),
-                (true, "noun", Some(s)) => (format!("Does {s} fall under "), "?".into()),
-                (true, "noun", None) => ("Does ".into(), " apply?".into()),
-                (true, "which", Some(s)) => ("Which ".into(), format!(" applies to {s}?")),
-                (true, "which", None) => ("Which ".into(), " applies?".into()),
-                (true, "list", Some(s)) => ("List each ".into(), format!(" of {s}.")),
-                (true, "list", None) => ("List each ".into(), ".".into()),
-                (true, _, Some(s)) => (format!("What is {s}'s "), "?".into()),
-                (true, _, None) => ("What is the ".into(), "?".into()),
-                (false, "predicate", s) => (s.map(|s| format!("{s}は、")).unwrap_or_default(), "か。".into()),
-                (false, "noun", s) => (s.map(|s| format!("{s}は、")).unwrap_or_default(), "に該当するか。".into()),
-                (false, shape, s) => (s.map(|s| format!("{s}の")).unwrap_or_default(), match shape {
-                    "date" => "はいつか。",
-                    "which" => "はどれか。",
-                    "list" => "をすべて挙げてください。",
-                    _ => "は？",
-                }.into()),
+            let (pre, post): (String, String) = match (&only.term.actor, en, shape, s) {
+                (Some(actor), true, "predicate" | "noun", s) => (
+                    format!("{}is it true that {actor} ", s.map(|s| format!("Regarding {s}: ")).unwrap_or_default()),
+                    "?".into(),
+                ),
+                (Some(actor), true, _, s) => (
+                    format!("{}what is the ", s.map(|s| format!("Regarding {s}: ")).unwrap_or_default()),
+                    format!(" (by {actor})?"),
+                ),
+                (Some(actor), false, shape, s) => (
+                    format!("{}{actor}が", s.map(|s| format!("{s}について、")).unwrap_or_default()),
+                    match shape {
+                        "date" => "はいつか。",
+                        "which" => "はどれか。",
+                        "list" => "をすべて挙げてください（挙げたものがすべてであるとして判断します）。",
+                        "predicate" | "noun" => "か。",
+                        _ => "は？",
+                    }.into(),
+                ),
+                (None, en, shape, s) => match (en, shape, s) {
+                    (true, "predicate", Some(s)) => (format!("Is it true that {s} "), "?".into()),
+                    (true, "predicate", None) => ("Is this the case: ".into(), "?".into()),
+                    (true, "noun", Some(s)) => (format!("Does {s} fall under "), "?".into()),
+                    (true, "noun", None) => ("Does ".into(), " apply?".into()),
+                    (true, "which", Some(s)) => ("Which ".into(), format!(" applies to {s}?")),
+                    (true, "which", None) => ("Which ".into(), " applies?".into()),
+                    (true, "list", Some(s)) => (
+                        "List all ".into(),
+                        format!(" of {s} (every one: the answer is taken as complete)."),
+                    ),
+                    (true, "list", None) => (
+                        "List all ".into(),
+                        " (every one: the answer is taken as complete).".into(),
+                    ),
+                    (true, _, Some(s)) => (format!("What is {s}'s "), "?".into()),
+                    (true, _, None) => ("What is the ".into(), "?".into()),
+                    (false, "predicate", s) => (s.map(|s| format!("{s}は、")).unwrap_or_default(), "か。".into()),
+                    (false, "noun", s) => (s.map(|s| format!("{s}は、")).unwrap_or_default(), "に該当するか。".into()),
+                    (false, shape, s) => (s.map(|s| format!("{s}の")).unwrap_or_default(), match shape {
+                        "date" => "はいつか。",
+                        "which" => "はどれか。",
+                        "list" => "をすべて挙げてください（挙げたものがすべてであるとして判断します）。",
+                        _ => "は？",
+                    }.into()),
+                },
             };
             inline(
-                vec![
-                    text(&pre),
-                    link(&concept::term_name(&only.term), &concept_href(&only.decl)),
-                    text(&post),
-                    text(" "),
-                    concept::coverage_mark(only.term.status == TermStatus::Defined),
-                ],
+                vec![text(&pre), link(&concept::term_name(&only.term), &concept_href(&only.decl)), text(&post)],
             )
         },
         _ => text(label),
@@ -1993,12 +2070,6 @@ async fn route() {
                 break 'view_concept list::page(&heading, format!("{heading} · {title}"), entries);
             }
             let mut subtitle = Vec::new();
-            if let Some(term) = &decl.term {
-                subtitle.push(
-                    concept::coverage_mark(term.status == TermStatus::Defined || !card.defined_by.is_empty()),
-                );
-                subtitle.push(text(" "));
-            }
             if let Some(p) = &decl.provision {
                 if matches!(p.instrument.kind, horei_api::SourceKind::AdminGuidance | horei_api::SourceKind::CaseLaw) {
                     subtitle.push(leaf_pill(LeafPillArgs {
@@ -2156,12 +2227,31 @@ async fn route() {
                     Ok(None) => break 'view_form note(&format!("{}: {name}", t("notFound"))),
                     Err(e) => break 'view_form note(&e),
                 }
+                match d.interpret(&[name], |i| i.relational(name)) {
+                    Ok(Some(params)) => {
+                        let kinds: BTreeMap<u64, String> =
+                            search::param(query, "ent")
+                                .and_then(|s| serde_json::from_str(&s).ok())
+                                .unwrap_or_default();
+                        break 'view_form relational::form(
+                            d,
+                            name,
+                            &concept_title,
+                            params,
+                            form_inputs.clone(),
+                            kinds,
+                        );
+                    },
+                    Ok(None) => { },
+                    Err(e) => break 'view_form leaf_pre(LeafPreArgs { text: e }).root,
+                }
                 let schema = match d.interpret(&[name], |i| i.form(name)) {
                     Ok(s) => s,
                     Err(e) => {
                         break 'view_form leaf_pre(LeafPreArgs { text: e.to_string() }).root;
                     },
                 };
+                let reads = d.interpret(&[name], |i| Ok::<_, String>(i.read_fields(name))).unwrap_or_default();
                 let mut found: Vec<(String, String, String, Option<String>, bool, String)> = Vec::new();
                 {
                     let labels = field_labels(&schema);
@@ -2199,6 +2289,9 @@ async fn route() {
                             parent = Some(l);
                         }
                         for (sub, l) in fields.iter().zip(field_labels(fields)).rev() {
+                            if !reads.contains(&sub.name) {
+                                continue;
+                            }
                             todo.push((sub, format!("{path}.{}", sub.name), l, parent.clone(), list));
                         }
                     }
@@ -2348,7 +2441,11 @@ async fn route() {
                 asked.loading.set(false);
                 refresh();
                 let mut out = vec![page_title(PageTitleArgs {
-                    title: t("form"),
+                    title: if js::locale_en() {
+                        format!("Evaluate {concept_title}")
+                    } else {
+                        format!("{concept_title}の判定")
+                    },
                     subtitle: None,
                 }).root];
                 if !found.is_empty() {
@@ -2891,13 +2988,6 @@ fn t(key: &str) -> String {
                 "Concept"
             } else {
                 "概念"
-            }
-        },
-        "encoded" => {
-            if en {
-                "encoded"
-            } else {
-                "符号化済み"
             }
         },
         "interpretations" => {
@@ -3590,6 +3680,10 @@ fn value_text(value: &Value) -> String {
         Value::Record { fields, .. } => format!(
             "{{{}}}",
             fields.iter().map(|(name, value)| format!("{name}: {}", value_text(value))).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Table { rows } => format!(
+            "{{{}}}",
+            rows.iter().map(|r| format!("{:?}: {}", r.args, value_text(&r.value))).collect::<Vec<_>>().join(", ")
         ),
     };
 }

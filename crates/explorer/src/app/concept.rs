@@ -24,15 +24,6 @@ pub(super) fn cite_label(d: &Data, r: &Ref) -> String {
     };
 }
 
-pub(super) fn coverage_mark(encoded: bool) -> El {
-    let (status, label) = if encoded {
-        ("cited", t("encoded"))
-    } else {
-        ("none", t("none"))
-    };
-    return inline(vec![leaf_status_dot(LeafStatusDotArgs { status: status.into() }).root, text(&label)]);
-}
-
 pub(super) fn defined_entries(d: &Data, card: &Card, decl: &horei_api::DeclExport) -> Vec<list::Entry> {
     let mut out = Vec::new();
     let applied = decl.applies.as_ref();
