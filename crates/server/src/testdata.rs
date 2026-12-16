@@ -38,6 +38,7 @@ fn decl(name: &str, body: Expr, deps: &[&str], source: &str, path: Option<&str>)
         module: "Law.L1".into(),
         name: name.into(),
         party: false,
+        parents: vec![],
         situation: false,
         provision: path.map(|p| Provision {
             instrument: instrument(),
