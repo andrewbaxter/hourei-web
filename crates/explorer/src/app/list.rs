@@ -29,7 +29,7 @@ impl Entry {
             text.extend(term.translations.iter().map(|(_, s)| s.clone()));
         }
         return Entry {
-            item: Item::Concept(r.clone()),
+            item: Item::Concept(Box::new(r.clone())),
             text: text.join("\n").to_lowercase(),
         };
     }
@@ -78,7 +78,7 @@ pub(super) fn growing(scope: Rc<Scope>, shown: Rc<Vec<usize>>) -> El {
 }
 
 enum Item {
-    Concept(horei_search::page::Ref),
+    Concept(Box<horei_search::page::Ref>),
     Element(El),
 }
 

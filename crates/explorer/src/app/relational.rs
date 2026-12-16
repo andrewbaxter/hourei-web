@@ -161,7 +161,7 @@ pub(super) fn form(
             id += 1;
         }
     }
-    for (_, kind) in ents.kinds.borrow().iter() {
+    for kind in ents.kinds.borrow().values() {
         if d.decl(kind).is_some_and(|r| r.decl.party) {
             ents.parties.borrow_mut().insert(kind.clone());
         }
@@ -189,7 +189,7 @@ pub(super) fn form(
         result: stack(vec![]),
         me_key: format!("horei-me:{name}"),
     });
-    let refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let refresh_slot: Redraw = Rc::new(RefCell::new(None));
     let refresh: Rc<dyn Fn()> = {
         let (this, slot) = (this.clone(), refresh_slot.clone());
         Rc::new(move || {
@@ -356,7 +356,7 @@ pub(super) fn form(
                                         .interpret(&[&this.name], |i| Ok::<_, String>(i.situation_facts(&ty)))
                                         .unwrap_or_default();
                                 let mut inputs = this.inputs.borrow_mut();
-                                for (path, fact, kinds) in facts {
+                                for horei_eval::SituationFact { path, fact, kinds } in facts {
                                     if kinds != [kind.clone()] {
                                         continue;
                                     }
