@@ -647,7 +647,7 @@
             "": (s) => {
               s.color = varCMuted;
               s.textDecoration = "none";
-              s.marginLeft = pS;
+              s.marginLeft = "auto";
               s.fontSize = ".8rem";
             },
           }),
@@ -806,16 +806,9 @@
             ":hover": (s) => {
               s.filter = "brightness(0.8)";
             },
-            " > .count": (s) => {
-              s.fontSize = ".7rem";
-              s.marginLeft = "1px";
-            },
           }),
         ],
-        children_: [
-          icon(name, filled),
-          args.count > 1 ? e("span", { className: "count", textContent: String(args.count) }) : null,
-        ],
+        children_: [icon(name, filled)],
       },
     );
     root.style.color = args.status === "none" ? varCMuted : statusColor[args.status];
@@ -1025,19 +1018,14 @@
           args.button,
           args.title
             ? e(
-                args.titleHref ? "a" : "span",
-                { textContent: args.title, href: args.titleHref },
+                "span",
+                { textContent: args.title },
                 {
                   styles_: [
                     ss(uniq("elem_title"), {
                       "": (s) => {
                         s.fontWeight = "600";
                         s.whiteSpace = "nowrap";
-                        s.color = "inherit";
-                        s.textDecoration = "none";
-                      },
-                      ":hover": (s) => {
-                        s.color = varCAccent;
                       },
                     }),
                   ],

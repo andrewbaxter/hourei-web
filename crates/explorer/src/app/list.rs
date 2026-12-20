@@ -8,13 +8,6 @@ thread_local!{
 
 pub(super) const PREVIEW: usize = 10;
 
-fn counted(heading: &str, n: usize) -> String {
-    if n > 1 {
-        return format!("{heading} ({n})");
-    }
-    return heading.to_string();
-}
-
 pub(super) struct Entry {
     item: Item,
     pub(super) text: String,
@@ -91,7 +84,7 @@ pub(super) fn page(heading: &str, label: String, entries: Vec<Entry>) -> El {
     CURRENT.with(|c| *c.borrow_mut() = Some(scope.clone()));
     let all = (0 .. n).collect();
     return stack(vec![page_title(PageTitleArgs {
-        title: counted(heading, n),
+        title: heading.to_string(),
         subtitle: None,
     }).root, growing(scope, Rc::new(all))]);
 }
@@ -103,9 +96,9 @@ pub(super) fn preview(heading: &str, entries: &[Entry], all_href: &str) -> Optio
     let shown: Vec<&Entry> = entries.iter().take(PREVIEW).collect();
     let mut body = vec![render(&shown)];
     if entries.len() > PREVIEW {
-        body.push(par(vec![link(&format!("{} ({})", t("showAllEntries"), entries.len()), all_href)]));
+        body.push(par(vec![link(&t("showAllEntries"), all_href)]));
     }
-    return Some(section(&counted(heading, entries.len()), stack(body)));
+    return Some(section(heading, stack(body)));
 }
 
 fn render(entries: &[&Entry]) -> El {

@@ -117,18 +117,16 @@ document.addEventListener("DOMContentLoaded", () => {
         p.leafPill({ text: "未定の入力" }).root,
         p.leafPillLink({ text: "検証ケース 3", href: "#concept" }).root,
       ];
-      const el = (status, title, s, count, children = [], withPanel = false, selected = false) =>
+      const el = (status, title, s, children = [], withPanel = false, selected = false) =>
         p.contStatuteElement({
           pills: withPanel ? pills : [],
           selected,
-          titleHref: title ? "#article" : undefined,
           status,
           id: undefined,
           title,
           text: s ? text(s) : undefined,
           button: p.inputProvisionButton({
             status,
-            count,
             path: "52_61_2/1",
             label: status === "none" ? "未符号化" : `Lean: ${status}`,
           }).root,
@@ -140,7 +138,6 @@ document.addEventListener("DOMContentLoaded", () => {
         p.pageTitle({ title: "銀行法", subtitle: link("昭和五十六年法律第五十九号", "#toc") }).root,
         p.contStatuteElement({
           status: "partial",
-          titleHref: "#article",
           pills: [],
           selected: false,
           title: "第五十二条の六十一の二　（登録）",
@@ -149,7 +146,6 @@ document.addEventListener("DOMContentLoaded", () => {
               "cited",
               "",
               "　　　　　　電子決済等代行業は、内閣総理大臣の登録を受けた者でなければ、営むことができない。",
-              1,
               [],
               true,
             ),
@@ -157,16 +153,14 @@ document.addEventListener("DOMContentLoaded", () => {
               "none",
               "２",
               "　　　　　　前項の登録を受けようとする者は、内閣府令で定めるところにより、申請書を提出しなければならない。",
-              0,
               [
-                el("none", "一", "　　　　　　商号、名称又は氏名", 0, [], false, true),
-                el("none", "二", "　　　　　　法人であるときは、その役員の氏名", 0),
+                el("none", "一", "　　　　　　商号、名称又は氏名", [], false, true),
+                el("none", "二", "　　　　　　法人であるときは、その役員の氏名"),
               ],
             ),
           ],
           button: p.inputProvisionButton({
             status: "partial",
-            count: 0,
             path: "52_61_2",
             label: "Lean: 一部引用",
           }).root,
@@ -456,7 +450,7 @@ document.addEventListener("DOMContentLoaded", () => {
             p.leafActionLink({ text: "action link", href: "#" }).root,
             txt(" "),
             ...["cited", "covered", "partial", "none"].flatMap((status) => [
-              p.inputProvisionButton({ status, count: 3, path: "2/21", label: `Lean: ${status}` }).root,
+              p.inputProvisionButton({ status, path: "2/21", label: `Lean: ${status}` }).root,
               txt(" "),
             ]),
           ],

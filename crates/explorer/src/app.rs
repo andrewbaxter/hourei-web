@@ -41,6 +41,13 @@ mod result_tests {
     }
 
     #[test]
+    fn shown_lean_drops_doc_comments() {
+        let src =
+            "/-- 第一項: この法律は、\n  目的とする。 -/\n@[provision \"1\"]\nstructure «S» where\n  /-- 第二項 -/\n  «f» : Bool\n  «g» : Nat";
+        assert_eq!(super::without_docs(src), "@[provision \"1\"]\nstructure «S» where\n  «f» : Bool\n  «g» : Nat");
+    }
+
+    #[test]
     fn unknown_is_not_a_concrete_value() {
         assert_eq!(value_text(&Value::Unknown), "unknown");
     }
@@ -395,6 +402,22 @@ struct FormState {
     inputs: RefCell<BTreeMap<String, Value>>,
 }
 
+fn glossary(terms: &[horei_search::page::Gloss], label: &str) -> Option<El> {
+    if terms.is_empty() {
+        return None;
+    }
+    return Some(cont_details(ContDetailsArgs {
+        summary: label.to_string(),
+        body: stack(
+            terms
+                .iter()
+                .map(|e| entry(Some(link(&concept::term_name(&e.term), &concept_href(&e.name))), vec![]))
+                .collect(),
+        ),
+        open: false,
+    }).root);
+}
+
 fn go(path: &str, choice: &Choice) {
     let _ = js::window().location().set_hash(&format!("/{path}{}", choice.query()));
 }
@@ -489,6 +512,8 @@ fn link(text: &str, href: &str) -> El {
 }
 
 fn link_lean(r: &Record, src: &str) -> Vec<El> {
+    let shown = without_docs(src);
+    let src: &str = &shown;
     let self_name = r.decl.name.as_str();
     let mut short_names: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for n in r.refs.iter().chain(r.decl.deps.iter()) {
@@ -1156,10 +1181,6 @@ async fn route() {
         full = format!("#/concept/{rest}");
         js::set_hash_quietly(&full, false);
     }
-    if let Some(rest) = full.strip_prefix("#/edges/") {
-        full = format!("#/part-of/{rest}");
-        js::set_hash_quietly(&full, false);
-    }
     if let Some((key, path)) = article_target(&full) {
         if SHOWN_ARTICLE.with(|s| s.borrow().as_deref() == Some(key.as_str())) {
             let class = class_selected(ClassSelectedArgs {}).value;
@@ -1525,17 +1546,6 @@ async fn route() {
                         Err(e) => break 'view_law note(&js::error_text(&e)),
                     };
 
-                fn terms(terms: &[horei_search::page::Gloss], label: &str) -> Option<El> {
-                    if terms.is_empty() {
-                        return None;
-                    }
-                    return Some(cont_details(ContDetailsArgs {
-                        summary: format!("{label} ({})", terms.len()),
-                        body: stack(terms.iter().map(|e| term_card(&e.name, &e.term)).collect()),
-                        open: false,
-                    }).root);
-                }
-
                 fn build(law_id: &str, n: &horei_search::page::Toc) -> El {
                     if n.status.is_some() {
                         let lab =
@@ -1549,14 +1559,14 @@ async fn route() {
                             );
                         return cont_toc_node(ContTocNodeArgs {
                             label: lab,
-                            terms: terms(&n.terms, &t("glossary")),
+                            terms: glossary(&n.terms, &t("glossary")),
                             children: vec![],
                             container: false,
                         }).root;
                     }
                     return cont_toc_node(ContTocNodeArgs {
                         label: text(&n.label),
-                        terms: terms(&n.terms, &t("glossary")),
+                        terms: glossary(&n.terms, &t("glossary")),
                         children: n.children.iter().map(|c| build(law_id, c)).collect(),
                         container: true,
                     }).root;
@@ -1573,7 +1583,7 @@ async fn route() {
                             ContTocRootArgs { children: page.toc.iter().map(|c| build(law_id, c)).collect() },
                         ).root,
                     ];
-                if let Some(whole) = terms(&page.terms, &format!("{} · {}", t("glossary"), t("wholeLaw"))) {
+                if let Some(whole) = glossary(&page.terms, &format!("{} · {}", t("glossary"), t("wholeLaw"))) {
                     out.insert(1, whole);
                 }
                 break 'view_law stack(out);
@@ -1643,10 +1653,9 @@ async fn route() {
                         let panel = cont_lean_panel(ContLeanPanelArgs {}).root;
                         let btn = input_provision_button(InputProvisionButtonArgs {
                             status: status.clone(),
-                            count: own.len() as f64,
                             path: p.clone(),
                             label: match status.as_str() {
-                                "cited" => format!("{}: {} ({})", t("lean"), t("cited"), own.len()),
+                                "cited" => format!("{}: {}", t("lean"), t("cited")),
                                 "covered" | "partial" => format!("{}: {}", t("lean"), t(&status)),
                                 _ => t("none"),
                             },
@@ -1885,7 +1894,7 @@ async fn route() {
                                 }
                                 let rest = items.len().saturating_sub(horei_search::page::SHOWN) + more;
                                 if rest > 0 {
-                                    let label = format!("+{rest}");
+                                    let label = "…".to_string();
                                     out.push(match more_href {
                                         Some(href) => pill_link(label, href.to_string()),
                                         None => note_inline(&label),
@@ -1893,21 +1902,6 @@ async fn route() {
                                 }
                             };
                         let mut out = Vec::new();
-                        capped(
-                            &mut out,
-                            pills
-                                .part_of
-                                .iter()
-                                .map(
-                                    |r| (
-                                        format!("{} {}", t("partOf"), concept::ref_title(r)),
-                                        concept_href(&r.name),
-                                    ),
-                                )
-                                .collect(),
-                            pills.part_of_more,
-                            Some(&edges_href("part-of")),
-                        );
                         capped(&mut out, pills.filled.iter().map(|x| {
                             let key = match x.role {
                                 horei_api::DefinitionRole::FillIn => "filledBy",
@@ -1958,12 +1952,7 @@ async fn route() {
                     status: status,
                     id: id,
                     button: button,
-                    title_href: path.as_ref().filter(|_| !title.is_empty()).map(|p| law_href(law_id, Some(p))),
-                    anchor: if title.is_empty() {
-                        anchor
-                    } else {
-                        None
-                    },
+                    anchor: anchor,
                     title: if title.is_empty() {
                         None
                     } else {
@@ -1977,15 +1966,9 @@ async fn route() {
                 }).root;
             }
 
-            let mut out = vec![render(d, law_id, &page.root, &[], &path, mark, &base)];
-            if !page.glossary.is_empty() {
-                out.push(
-                    section(
-                        &t("glossary"),
-                        stack(page.glossary.iter().map(|g| term_card(&g.name, &g.term)).collect()),
-                    ),
-                );
-            }
+            let mut out = Vec::new();
+            out.extend(glossary(&page.glossary, &t("glossary")));
+            out.push(render(d, law_id, &page.root, &[], &path, mark, &base));
             stack(out)
         },
         Some("concept") if parts.len() >= 2 => 'view_concept: {
@@ -2017,6 +2000,7 @@ async fn route() {
             if let Some(key) = parts.get(2).map(String::as_str) {
                 let (heading, entries) = match key {
                     "defined-by" => (t("definedBy"), concept::defined_entries(d, &card, decl)),
+                    "refers-to" => (t("refersTo"), concept::refers_entries(d, &card)),
                     "used-by" => (t("usedBy"), concept::used_entries(d, &card)),
                     "interpretations" => (t("interpretations"), concept::interpretation_entries(d, &card)),
                     _ => break 'view_concept note(&format!("{}: {key}", t("notFound"))),
@@ -2059,6 +2043,9 @@ async fn route() {
             out.extend(
                 list::preview(&t("definedBy"), &concept::defined_entries(d, &card, decl), &list_href("defined-by")),
             );
+            out.extend(
+                list::preview(&t("refersTo"), &concept::refers_entries(d, &card), &list_href("refers-to")),
+            );
             out.extend(list::preview(&t("usedBy"), &concept::used_entries(d, &card), &list_href("used-by")));
             out.extend(
                 list::preview(
@@ -2082,7 +2069,7 @@ async fn route() {
             );
             stack(out)
         },
-        Some(key @ ("part-of" | "applied-by")) if parts.len() >= 3 => 'view_edges: {
+        Some("applied-by") if parts.len() >= 3 => 'view_edges: {
             let d: &Rc<Data> = &d;
             let law_id: &str = &parts[1];
             let path: &str = &parts[2..].join("/");
@@ -2104,12 +2091,8 @@ async fn route() {
             };
             let pills: horei_search::page::Pills =
                 node.get("pills").and_then(|x| serde_json::from_value(x.clone()).ok()).unwrap_or_default();
-            let mut refs = if key == "part-of" {
-                pills.part_of.clone()
-            } else {
-                pills.applied_by.clone()
-            };
-            if pills.part_of_more > 0 || pills.applied_by_more > 0 {
+            let mut refs = pills.applied_by.clone();
+            if pills.applied_by_more > 0 {
                 let file =
                     horei_search::page::edges_file(
                         law_id,
@@ -2126,23 +2109,14 @@ async fn route() {
                     };
                 match full {
                     Ok(full) => {
-                        let all = if key == "part-of" {
-                            full.part_of
-                        } else {
-                            full.applied_by
-                        };
-                        if !all.is_empty() {
-                            refs = all;
+                        if !full.applied_by.is_empty() {
+                            refs = full.applied_by;
                         }
                     },
                     Err(e) => break 'view_edges note(&e),
                 }
             }
-            let heading = t(if key == "part-of" {
-                "partOfHeading"
-            } else {
-                "appliedByHeading"
-            });
+            let heading = t("appliedByHeading");
             doc_title = Some(format!("{heading} · {statement}"));
             let entries = concept::sorted(refs).iter().map(|r| list::Entry::concept(d, r)).collect();
             list::page(&heading, format!("{heading} · {statement}"), entries)
@@ -2873,6 +2847,13 @@ fn t(key: &str) -> String {
                 "すべて表示"
             }
         },
+        "refersTo" => {
+            if en {
+                "Refers to"
+            } else {
+                "この概念が参照する概念"
+            }
+        },
         "usedBy" => {
             if en {
                 "Used by"
@@ -3216,20 +3197,6 @@ fn t(key: &str) -> String {
                 "未定の入力"
             }
         },
-        "partOf" => {
-            if en {
-                "part of"
-            } else {
-                "一部をなす"
-            }
-        },
-        "partOfHeading" => {
-            if en {
-                "Concepts it is part of"
-            } else {
-                "この規定を一部とする概念"
-            }
-        },
         "appliedByHeading" => {
             if en {
                 "Applied by"
@@ -3396,10 +3363,6 @@ fn t(key: &str) -> String {
     return s.to_string();
 }
 
-fn term_card(decl: &str, term: &horei_api::Term) -> El {
-    return entry(Some(link(&concept::term_name(term), &concept_href(decl))), vec![]);
-}
-
 fn text(s: &str) -> El {
     return leaf_text(LeafTextArgs { text: s.to_string() }).root;
 }
@@ -3444,4 +3407,28 @@ fn with_param(href: String, key: &str, value: &str) -> String {
         '?'
     };
     return format!("{href}{sep}{key}={}", js_sys::encode_uri_component(value));
+}
+
+fn without_docs(src: &str) -> String {
+    let mut out = String::new();
+    let mut rest = src;
+    while let Some(start) = rest.find("/--") {
+        let Some(len) = rest[start..].find("-/") else {
+            break
+        };
+        let line_start = rest[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let mut end = start + len + "-/".len();
+        let blank_before = rest[line_start .. start].trim().is_empty();
+        let tail = &rest[end..];
+        let line_end = tail.find('\n').unwrap_or(tail.len());
+        if blank_before && tail[..line_end].trim().is_empty() {
+            out.push_str(&rest[..line_start]);
+            end += (line_end + 1).min(tail.len());
+        } else {
+            out.push_str(&rest[..start]);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    return out;
 }

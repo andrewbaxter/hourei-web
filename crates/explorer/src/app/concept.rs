@@ -47,6 +47,14 @@ pub(super) fn defined_entries(d: &Data, card: &Card, decl: &horei_api::DeclExpor
         let label = format!("{} {}", law_title(d, &q.law_id), q.path);
         let mut rows = vec![(t("from"), from(&label, &q.law_id, &q.path))];
         rows.extend(q.text.as_ref().map(|x| (t("text"), text(x))));
+        let filler =
+            card
+                .defined_by
+                .iter()
+                .find(|x| x.role == DefinitionRole::FillIn && q.via.as_deref() == Some(x.r.name.as_str()));
+        if let Some(x) = filler {
+            rows.push((t("lean"), link(&ref_title(&x.r), &concept_href(&x.r.name))));
+        }
         out.push(
             list::Entry::element(
                 entry(None, rows),
@@ -63,13 +71,6 @@ pub(super) fn defined_entries(d: &Data, card: &Card, decl: &horei_api::DeclExpor
             ),
         );
     }
-    let mut refs: Vec<Ref> = card.uses.clone();
-    for x in card.defined_by.iter().filter(|x| x.role == DefinitionRole::FillIn) {
-        if !refs.iter().any(|r| r.name == x.r.name) {
-            refs.push(x.r.clone());
-        }
-    }
-    out.extend(sorted(refs).iter().map(|r| list::Entry::concept(d, r)));
     return out;
 }
 
@@ -101,6 +102,16 @@ pub(super) fn ref_title(r: &Ref) -> String {
         Some(term) => term_name(term),
         None => bare_name(&r.name),
     };
+}
+
+pub(super) fn refers_entries(d: &Data, card: &Card) -> Vec<list::Entry> {
+    let mut refs: Vec<Ref> = card.uses.clone();
+    for x in &card.defines {
+        if !refs.iter().any(|r| r.name == x.r.name) {
+            refs.push(x.r.clone());
+        }
+    }
+    return sorted(refs).iter().map(|r| list::Entry::concept(d, r)).collect();
 }
 
 pub(super) fn sorted(mut items: Vec<Ref>) -> Vec<Ref> {
@@ -139,11 +150,5 @@ pub(super) fn term_name(term: &horei_api::Term) -> String {
 }
 
 pub(super) fn used_entries(d: &Data, card: &Card) -> Vec<list::Entry> {
-    let mut users: Vec<Ref> = card.used_by.clone();
-    for x in &card.defines {
-        if !users.iter().any(|r| r.name == x.r.name) {
-            users.push(x.r.clone());
-        }
-    }
-    return sorted(users).iter().map(|r| list::Entry::concept(d, r)).collect();
+    return sorted(card.used_by.clone()).iter().map(|r| list::Entry::concept(d, r)).collect();
 }
