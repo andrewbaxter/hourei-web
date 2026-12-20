@@ -148,10 +148,21 @@ fn main() -> Result<()> {
                 router.insert("", Box::new(http::Static::new(dir))).map_err(anyhow::Error::msg)?;
             }
             let handler: Arc<dyn Handler<Body>> = Arc::new(router);
+            let mut first = tokio::spawn({
+                let content = content.clone();
+                async move {
+                    return content.start().await.is_ok();
+                }
+            });
+            let first_done = tokio::time::timeout(Duration::from_secs(120), &mut first).await.ok();
             let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("binding {listen}"))?;
             eprintln!("horei-server listening on http://{listen}/ (MCP at /mcp)");
             tokio::spawn(async move {
-                if content.start().await.is_err() {
+                let loaded = match first_done {
+                    Some(r) => r.unwrap_or(false),
+                    None => first.await.unwrap_or(false),
+                };
+                if !loaded {
                     eprintln!(
                         "content: nothing to show yet from {}; checking again every {refresh_seconds}s",
                         content.files.store.describe()

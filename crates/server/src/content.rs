@@ -209,7 +209,10 @@ impl Content {
                 tool_calls: tokio::sync::Semaphore::new(4),
             },
             current: RwLock::new(None),
-            status: RwLock::new(Status::default()),
+            status: RwLock::new(Status {
+                error: Some("the server is still loading the content; reload in a few seconds".to_string()),
+                ..Status::default()
+            }),
         };
     }
 
