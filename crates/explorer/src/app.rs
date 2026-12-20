@@ -126,7 +126,6 @@ fn article_target(full: &str) -> Option<(String, String)> {
 #[derive(Default)]
 struct Asked {
     loading: Cell<bool>,
-    parties: RefCell<BTreeMap<String, String>>,
     touched: RefCell<BTreeSet<String>>,
 }
 
@@ -478,15 +477,6 @@ fn law_href(law_id: &str, path: Option<&str>) -> String {
     return match path {
         Some(p) => page_href(&format!("law/{law_id}/{p}")),
         None => page_href(&format!("law/{law_id}")),
-    };
-}
-
-fn letter(i: usize) -> String {
-    let base = char::from(b'A' + (i % 26) as u8);
-    return if i < 26 {
-        base.to_string()
-    } else {
-        format!("{base}{}", i / 26)
     };
 }
 
@@ -950,52 +940,18 @@ fn render_field(
             }
             sel
         },
-        FieldKind::Record { ty, fields, party, term } => {
+        FieldKind::Record { ty, fields, term } => {
             let index =
                 path
                     .strip_suffix(']')
                     .and_then(|p| p.rsplit_once('['))
                     .and_then(|(_, i)| i.parse::<usize>().ok())
                     .map(|i| i + 1);
-            let (party, subject) = if *party && !f.aspect {
-                let template: String = {
-                    let mut out = String::new();
-                    let mut digits = false;
-                    for c in path.chars() {
-                        match c {
-                            '[' => {
-                                out.push('[');
-                                digits = true;
-                            },
-                            ']' => {
-                                out.push(']');
-                                digits = false;
-                            },
-                            _ if digits => { },
-                            c => out.push(c),
-                        }
-                    }
-                    out
-                };
-                let known = asked.parties.borrow().get(&template).cloned();
-                let base = match known {
-                    Some(l) => l,
-                    None => {
-                        let l = letter(asked.parties.borrow().len());
-                        asked.parties.borrow_mut().insert(template, l.clone());
-                        l
-                    },
-                };
-                let me = format!("{base}{}", index.map(|i| i.to_string()).unwrap_or_default());
-                (Some(me.clone()), Some(me))
-            } else {
-                let subject = match term {
-                    Some(t) => Some(
-                        format!("{}{}", concept::term_name(t), index.map(|i| format!(" #{i}")).unwrap_or_default()),
-                    ),
-                    None => scope.subject.clone(),
-                };
-                (scope.party.clone(), subject)
+            let subject = match term {
+                Some(t) => Some(
+                    format!("{}{}", concept::term_name(t), index.map(|i| format!(" #{i}")).unwrap_or_default()),
+                ),
+                None => scope.subject.clone(),
             };
             let values: Rc<RefCell<BTreeMap<String, Value>>> = Rc::new(RefCell::new(BTreeMap::new()));
             let ty = ty.clone();
@@ -1025,7 +981,7 @@ fn render_field(
                 };
                 kids.push(render_field(d, asked, sub, &Scope {
                     names: scope.names.iter().cloned().chain([sub_label.clone()]).collect(),
-                    party: party.clone(),
+                    party: scope.party.clone(),
                     subject: subject.clone(),
                 }, &format!("{path}.{}", sub.name), sub_initial, set_sub));
             }
@@ -2251,59 +2207,12 @@ async fn route() {
                         break 'view_form leaf_pre(LeafPreArgs { text: e.to_string() }).root;
                     },
                 };
-                let reads = d.interpret(&[name], |i| Ok::<_, String>(i.read_fields(name))).unwrap_or_default();
-                let mut found: Vec<(String, String, String, Option<String>, bool, String)> = Vec::new();
-                {
-                    let labels = field_labels(&schema);
-                    let mut todo: Vec<(&FormField, String, String, Option<String>, bool)> =
-                        schema
-                            .iter()
-                            .zip(labels)
-                            .map(|(f, l)| (f, f.name.clone(), l, None, false))
-                            .rev()
-                            .collect();
-                    while let Some((f, path, label, parent, list)) = todo.pop() {
-                        let (mut kind, mut path, mut list) = (&f.kind, path, list);
-                        loop {
-                            match kind {
-                                FieldKind::Option { inner } => {
-                                    kind = &inner.kind;
-                                    path.push('?');
-                                },
-                                FieldKind::List { elem } => {
-                                    kind = &elem.kind;
-                                    path.push_str("[]");
-                                    list = true;
-                                },
-                                _ => break,
-                            }
-                        }
-                        let FieldKind::Record { ty, fields, party, term } = kind else {
-                            continue
-                        };
-                        let mut parent = parent;
-                        if *party && !f.aspect {
-                            let l = letter(found.len());
-                            let role = term.as_ref().map(concept::term_name).unwrap_or_else(|| label.clone());
-                            found.push((path.clone(), l.clone(), role, parent.clone(), list, ty.clone()));
-                            parent = Some(l);
-                        }
-                        for (sub, l) in fields.iter().zip(field_labels(fields)).rev() {
-                            if !reads.contains(&sub.name) {
-                                continue;
-                            }
-                            todo.push((sub, format!("{path}.{}", sub.name), l, parent.clone(), list));
-                        }
-                    }
-                }
                 let state = Rc::new(FormState { inputs: RefCell::new(BTreeMap::new()) });
                 let asked = Rc::new(Asked::default());
-                *asked.parties.borrow_mut() = found.iter().map(|p| (p.0.clone(), p.1.clone())).collect();
-                let me_key = format!("horei-me:{name}");
                 let result_slot = stack(vec![]);
                 let fields = stack(vec![]);
                 let refresh: Rc<dyn Fn()> = {
-                    let (d, state, result_slot, fields, name, asked, me_key, schema) =
+                    let (d, state, result_slot, fields, name, asked) =
                         (
                             d.clone(),
                             state.clone(),
@@ -2311,52 +2220,9 @@ async fn route() {
                             fields.clone(),
                             name.to_string(),
                             asked.clone(),
-                            me_key.clone(),
-                            schema.clone(),
                         );
                     Rc::new(move || {
                         let inputs = state.inputs.borrow();
-                        if let Some((p, ty)) =
-                            js::local_get(
-                                &me_key,
-                            ).and_then(|s| serde_json::from_str::<(String, String)>(&s).ok()) {
-                            let segs: Vec<&str> = p.split('.').collect();
-                            let mut value = inputs.get(segs[0]);
-                            let mut field = schema.iter().find(|x| x.name == segs[0]);
-                            for seg in &segs[1..] {
-                                value = match value {
-                                    Some(Value::Record { fields, .. }) => fields.get(*seg),
-                                    _ => None,
-                                };
-                                field = match field.map(|x| &x.kind) {
-                                    Some(FieldKind::Record { fields, .. }) => fields
-                                        .iter()
-                                        .find(|x| x.name == *seg),
-                                    _ => None,
-                                };
-                            }
-                            if let Some(v) = value {
-                                js::local_set(
-                                    &format!("horei-profile:{ty}"),
-                                    Some(&serde_json::to_string(v).unwrap_or_default()),
-                                );
-                                if let (
-                                    Value::Record { fields: values, .. },
-                                    Some(FieldKind::Record { fields: subs, .. }),
-                                ) =
-                                    (v, field.map(|x| &x.kind)) {
-                                    for sub in subs.iter().filter(|x| x.aspect) {
-                                        if let (FieldKind::Record { ty, .. }, Some(av)) =
-                                            (&sub.kind, values.get(&sub.name)) {
-                                            js::local_set(
-                                                &format!("horei-profile:{ty}"),
-                                                Some(&serde_json::to_string(av).unwrap_or_default()),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         js::set_hash_quietly(&if inputs.is_empty() {
                             form_href(&name)
                         } else {
@@ -2448,123 +2314,6 @@ async fn route() {
                     },
                     subtitle: None,
                 }).root];
-                if !found.is_empty() {
-                    let en = js::locale_en();
-                    let me: Option<(String, String)> =
-                        js::local_get(&me_key).and_then(|s| serde_json::from_str(&s).ok());
-                    let mut rows = Vec::new();
-                    for (template, letter, role, parent, list, ty) in &found {
-                        let desc = if en {
-                            format!(
-                                "{role}{}{}",
-                                parent.as_ref().map(|p| format!(" of {p}")).unwrap_or_default(),
-                                if *list {
-                                    ", one for each"
-                                } else {
-                                    ""
-                                }
-                            )
-                        } else {
-                            format!(
-                                "{}{role}{}",
-                                parent.as_ref().map(|p| format!("{p}の")).unwrap_or_default(),
-                                if *list {
-                                    "（それぞれ）"
-                                } else {
-                                    ""
-                                }
-                            )
-                        };
-                        let mut row = vec![text(&format!("{letter} — {desc}"))];
-                        if !list && !template.contains('?') {
-                            let mine = me.as_ref().is_some_and(|(p, _)| p == template);
-                            if mine {
-                                row.push(text(" "));
-                                row.push(note_inline(&t("you")));
-                            }
-                            let button = input_button(InputButtonArgs {
-                                text: t(if mine {
-                                    "notMe"
-                                } else {
-                                    "thisIsMe"
-                                }),
-                                primary: false,
-                            }).root;
-                            let (state, me_key, schema, template, ty, name) =
-                                (
-                                    state.clone(),
-                                    me_key.clone(),
-                                    schema.clone(),
-                                    template.clone(),
-                                    ty.clone(),
-                                    name.to_string(),
-                                );
-                            js::on(&button, "click", move |_| {
-                                if mine {
-                                    js::local_set(&me_key, None);
-                                } else {
-                                    js::local_set(
-                                        &me_key,
-                                        Some(&serde_json::to_string(&(&template, &ty)).unwrap_or_default()),
-                                    );
-                                    let profile: Option<Value> =
-                                        js::local_get(
-                                            &format!("horei-profile:{ty}"),
-                                        ).and_then(|s| serde_json::from_str(&s).ok());
-                                    if let Some(profile) = profile {
-                                        let segs: Vec<&str> = template.split('.').collect();
-                                        let mut types = Vec::new();
-                                        let mut level: &[FormField] = &schema;
-                                        for seg in &segs[..segs.len() - 1] {
-                                            let Some(FieldKind::Record { ty, fields, .. }) =
-                                                level.iter().find(|x| x.name == *seg).map(|x| &x.kind) else {
-                                                    break
-                                                };
-                                            types.push(ty.clone());
-                                            level = fields;
-                                        }
-                                        let mut inputs = state.inputs.borrow_mut();
-                                        if segs.len() == 1 {
-                                            inputs.insert(segs[0].to_string(), profile);
-                                        } else if types.len() == segs.len() - 1 {
-                                            let mut cur = inputs.entry(segs[0].to_string()).or_insert(Value::Record {
-                                                ty: types[0].clone(),
-                                                fields: BTreeMap::new(),
-                                            });
-                                            for (i, seg) in segs[1..].iter().enumerate() {
-                                                let Value::Record { fields, .. } = cur else {
-                                                    break
-                                                };
-                                                if i + 2 == segs.len() {
-                                                    fields.insert(seg.to_string(), profile);
-                                                    break;
-                                                }
-                                                cur = fields.entry(seg.to_string()).or_insert(Value::Record {
-                                                    ty: types[i + 1].clone(),
-                                                    fields: BTreeMap::new(),
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                                let inputs = state.inputs.borrow();
-                                js::set_hash_quietly(
-                                    &with_param(
-                                        form_href(&name),
-                                        "in",
-                                        &serde_json::to_string(&*inputs).unwrap_or_default(),
-                                    ),
-                                    false,
-                                );
-                                wasm_bindgen_futures::spawn_local(route());
-                            });
-                            row.push(text(" "));
-                            row.push(button);
-                        }
-                        rows.push(par(row));
-                    }
-                    out.push(section(&t("parties"), stack(rows)));
-                }
                 out.push(fields);
                 out.push(result_slot);
                 break 'view_form stack(out);

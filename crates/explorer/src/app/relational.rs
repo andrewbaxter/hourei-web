@@ -89,7 +89,13 @@ impl Entities {
         for (id, kind) in self.kinds.borrow().iter() {
             let label = if parties.contains(kind) {
                 people += 1;
-                letter(people - 1)
+                let i = people - 1;
+                let base = char::from(b'A' + (i % 26) as u8);
+                if i < 26 {
+                    base.to_string()
+                } else {
+                    format!("{base}{}", i / 26)
+                }
             } else {
                 let n = counts.entry(kind.as_str()).or_insert(0);
                 *n += 1;
@@ -254,8 +260,7 @@ pub(super) fn form(
                                 "・"
                             })
                         };
-                        let mut field = q.field.clone();
-                        unparty(&mut field);
+                        let field = q.field.clone();
                         let initial = get_fact(&this.inputs.borrow(), &root).cloned();
                         let set: Setter = {
                             let (this, root, records, refresh) =
@@ -597,17 +602,5 @@ fn set_fact(inputs: &mut BTreeMap<String, Value>, path: &InputPath, records: &[S
             },
             _ => return,
         }
-    }
-}
-
-fn unparty(f: &mut FormField) {
-    match &mut f.kind {
-        FieldKind::Record { party, fields, .. } => {
-            *party = false;
-            fields.iter_mut().for_each(unparty);
-        },
-        FieldKind::Option { inner } => unparty(inner),
-        FieldKind::List { elem } => unparty(elem),
-        _ => { },
     }
 }
