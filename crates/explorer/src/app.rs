@@ -1,5 +1,6 @@
 mod concept;
 mod list;
+mod relational;
 
 #[cfg(test)]
 mod result_tests {
@@ -58,7 +59,6 @@ use {
         FieldKind,
         FormField,
         Instrument,
-        TermStatus,
         Value,
     },
     horei_eval::{
@@ -126,7 +126,6 @@ fn article_target(full: &str) -> Option<(String, String)> {
 #[derive(Default)]
 struct Asked {
     loading: Cell<bool>,
-    parties: RefCell<BTreeMap<String, String>>,
     touched: RefCell<BTreeSet<String>>,
 }
 
@@ -478,15 +477,6 @@ fn law_href(law_id: &str, path: Option<&str>) -> String {
     return match path {
         Some(p) => page_href(&format!("law/{law_id}/{p}")),
         None => page_href(&format!("law/{law_id}")),
-    };
-}
-
-fn letter(i: usize) -> String {
-    let base = char::from(b'A' + (i % 26) as u8);
-    return if i < 26 {
-        base.to_string()
-    } else {
-        format!("{base}{}", i / 26)
     };
 }
 
@@ -887,52 +877,81 @@ fn render_field(
             }
             cont_control_group(ContControlGroupArgs { children: vec![sel, editor.root] }).root
         },
-        FieldKind::Record { ty, fields, party, term } => {
+        FieldKind::Ref { kind, party } => 'control: {
+            let Some(ents) = relational::ENTITIES.with(|e| e.borrow().clone()) else {
+                break 'control note(kind);
+            };
+            if *party {
+                ents.parties.borrow_mut().insert(kind.to_string());
+            }
+            ents.relabel();
+            let mut known: Vec<(String, String)> =
+                ents
+                    .named
+                    .borrow()
+                    .iter()
+                    .filter(|(_, (_, k))| k == kind)
+                    .map(|(id, (label, _))| (id.to_string(), label.clone()))
+                    .collect();
+            known.extend(
+                ents
+                    .kinds
+                    .borrow()
+                    .iter()
+                    .filter(|(_, k)| *k == kind)
+                    .map(|(id, _)| (id.to_string(), ents.label(*id))),
+            );
+            let new_label = if js::locale_en() {
+                format!("another ({})", concept::bare_name(kind))
+            } else {
+                format!("その他の{}", concept::bare_name(kind))
+            };
+            let mut opts: Vec<(&str, String)> = known.iter().map(|(v, l)| (v.as_str(), l.clone())).collect();
+            opts.push(("new", new_label));
+            let sel_slot: Rc<RefCell<Option<El>>> = Rc::new(RefCell::new(None));
+            let sel = {
+                let (ents, kind, set, sel_slot) = (ents.clone(), kind.to_string(), set.clone(), sel_slot.clone());
+                select(&opts, true, move |v| {
+                    if v != "new" {
+                        set(v.parse::<u64>().ok().map(relational::ref_value));
+                        return;
+                    }
+                    let id = ents.kinds.borrow().keys().next_back().map(|k| k + 1).unwrap_or(0);
+                    ents.kinds.borrow_mut().insert(id, kind.clone());
+                    ents.relabel();
+                    if let Some(sel) = sel_slot.borrow().as_ref() {
+                        if let Ok(o) = js::document().create_element("option") {
+                            let _ = o.set_attribute("value", &id.to_string());
+                            o.set_text_content(Some(&ents.label(id)));
+                            let _ = sel.append_child(&o);
+                        }
+                        js::set_input_value(sel, &id.to_string());
+                    }
+                    set(Some(relational::ref_value(id)));
+                    if let Some(f) = ents.changed.borrow().clone() {
+                        f();
+                    }
+                })
+            };
+            *sel_slot.borrow_mut() = Some(sel.clone());
+            if let Some(id) = initial.as_ref().and_then(relational::ref_id) {
+                js::set_input_value(&sel, &id.to_string());
+                set(Some(relational::ref_value(id)));
+            }
+            sel
+        },
+        FieldKind::Record { ty, fields, term } => {
             let index =
                 path
                     .strip_suffix(']')
                     .and_then(|p| p.rsplit_once('['))
                     .and_then(|(_, i)| i.parse::<usize>().ok())
                     .map(|i| i + 1);
-            let (party, subject) = if *party && !f.aspect {
-                let template: String = {
-                    let mut out = String::new();
-                    let mut digits = false;
-                    for c in path.chars() {
-                        match c {
-                            '[' => {
-                                out.push('[');
-                                digits = true;
-                            },
-                            ']' => {
-                                out.push(']');
-                                digits = false;
-                            },
-                            _ if digits => { },
-                            c => out.push(c),
-                        }
-                    }
-                    out
-                };
-                let known = asked.parties.borrow().get(&template).cloned();
-                let base = match known {
-                    Some(l) => l,
-                    None => {
-                        let l = letter(asked.parties.borrow().len());
-                        asked.parties.borrow_mut().insert(template, l.clone());
-                        l
-                    },
-                };
-                let me = format!("{base}{}", index.map(|i| i.to_string()).unwrap_or_default());
-                (Some(me.clone()), Some(me))
-            } else {
-                let subject = match term {
-                    Some(t) => Some(
-                        format!("{}{}", concept::term_name(t), index.map(|i| format!(" #{i}")).unwrap_or_default()),
-                    ),
-                    None => scope.subject.clone(),
-                };
-                (scope.party.clone(), subject)
+            let subject = match term {
+                Some(t) => Some(
+                    format!("{}{}", concept::term_name(t), index.map(|i| format!(" #{i}")).unwrap_or_default()),
+                ),
+                None => scope.subject.clone(),
             };
             let values: Rc<RefCell<BTreeMap<String, Value>>> = Rc::new(RefCell::new(BTreeMap::new()));
             let ty = ty.clone();
@@ -962,7 +981,7 @@ fn render_field(
                 };
                 kids.push(render_field(d, asked, sub, &Scope {
                     names: scope.names.iter().cloned().chain([sub_label.clone()]).collect(),
-                    party: party.clone(),
+                    party: scope.party.clone(),
                     subject: subject.clone(),
                 }, &format!("{path}.{}", sub.name), sub_initial, set_sub));
             }
@@ -973,13 +992,7 @@ fn render_field(
         },
     };
     let term =
-        |ft: &horei_api::FieldTerm| inline(
-            vec![
-                link(&concept::term_name(&ft.term), &concept_href(&ft.decl)),
-                text(" "),
-                concept::coverage_mark(ft.term.status == TermStatus::Defined),
-            ],
-        );
+        |ft: &horei_api::FieldTerm| inline(vec![link(&concept::term_name(&ft.term), &concept_href(&ft.decl))]);
     let direct: Vec<&horei_api::FieldTerm> = f.terms.iter().filter(|x| x.direct).collect();
     let asked_as = match direct.as_slice() {
         [only] => Some(only.decl.clone()),
@@ -1007,34 +1020,54 @@ fn render_field(
             } else {
                 s.clone()
             });
-            let (pre, post): (String, String) = match (en, shape, s) {
-                (true, "predicate", Some(s)) => (format!("Is it true that {s} "), "?".into()),
-                (true, "predicate", None) => ("Is this the case: ".into(), "?".into()),
-                (true, "noun", Some(s)) => (format!("Does {s} fall under "), "?".into()),
-                (true, "noun", None) => ("Does ".into(), " apply?".into()),
-                (true, "which", Some(s)) => ("Which ".into(), format!(" applies to {s}?")),
-                (true, "which", None) => ("Which ".into(), " applies?".into()),
-                (true, "list", Some(s)) => ("List each ".into(), format!(" of {s}.")),
-                (true, "list", None) => ("List each ".into(), ".".into()),
-                (true, _, Some(s)) => (format!("What is {s}'s "), "?".into()),
-                (true, _, None) => ("What is the ".into(), "?".into()),
-                (false, "predicate", s) => (s.map(|s| format!("{s}は、")).unwrap_or_default(), "か。".into()),
-                (false, "noun", s) => (s.map(|s| format!("{s}は、")).unwrap_or_default(), "に該当するか。".into()),
-                (false, shape, s) => (s.map(|s| format!("{s}の")).unwrap_or_default(), match shape {
-                    "date" => "はいつか。",
-                    "which" => "はどれか。",
-                    "list" => "をすべて挙げてください。",
-                    _ => "は？",
-                }.into()),
+            let (pre, post): (String, String) = match (&only.term.actor, en, shape, s) {
+                (Some(actor), true, "predicate" | "noun", s) => (
+                    format!("{}is it true that {actor} ", s.map(|s| format!("Regarding {s}: ")).unwrap_or_default()),
+                    "?".into(),
+                ),
+                (Some(actor), true, _, s) => (
+                    format!("{}what is the ", s.map(|s| format!("Regarding {s}: ")).unwrap_or_default()),
+                    format!(" (by {actor})?"),
+                ),
+                (Some(actor), false, shape, s) => (
+                    format!("{}{actor}が", s.map(|s| format!("{s}について、")).unwrap_or_default()),
+                    match shape {
+                        "date" => "はいつか。",
+                        "which" => "はどれか。",
+                        "list" => "をすべて挙げてください（挙げたものがすべてであるとして判断します）。",
+                        "predicate" | "noun" => "か。",
+                        _ => "は？",
+                    }.into(),
+                ),
+                (None, en, shape, s) => match (en, shape, s) {
+                    (true, "predicate", Some(s)) => (format!("Is it true that {s} "), "?".into()),
+                    (true, "predicate", None) => ("Is this the case: ".into(), "?".into()),
+                    (true, "noun", Some(s)) => (format!("Does {s} fall under "), "?".into()),
+                    (true, "noun", None) => ("Does ".into(), " apply?".into()),
+                    (true, "which", Some(s)) => ("Which ".into(), format!(" applies to {s}?")),
+                    (true, "which", None) => ("Which ".into(), " applies?".into()),
+                    (true, "list", Some(s)) => (
+                        "List all ".into(),
+                        format!(" of {s} (every one: the answer is taken as complete)."),
+                    ),
+                    (true, "list", None) => (
+                        "List all ".into(),
+                        " (every one: the answer is taken as complete).".into(),
+                    ),
+                    (true, _, Some(s)) => (format!("What is {s}'s "), "?".into()),
+                    (true, _, None) => ("What is the ".into(), "?".into()),
+                    (false, "predicate", s) => (s.map(|s| format!("{s}は、")).unwrap_or_default(), "か。".into()),
+                    (false, "noun", s) => (s.map(|s| format!("{s}は、")).unwrap_or_default(), "に該当するか。".into()),
+                    (false, shape, s) => (s.map(|s| format!("{s}の")).unwrap_or_default(), match shape {
+                        "date" => "はいつか。",
+                        "which" => "はどれか。",
+                        "list" => "をすべて挙げてください（挙げたものがすべてであるとして判断します）。",
+                        _ => "は？",
+                    }.into()),
+                },
             };
             inline(
-                vec![
-                    text(&pre),
-                    link(&concept::term_name(&only.term), &concept_href(&only.decl)),
-                    text(&post),
-                    text(" "),
-                    concept::coverage_mark(only.term.status == TermStatus::Defined),
-                ],
+                vec![text(&pre), link(&concept::term_name(&only.term), &concept_href(&only.decl)), text(&post)],
             )
         },
         _ => text(label),
@@ -1993,12 +2026,6 @@ async fn route() {
                 break 'view_concept list::page(&heading, format!("{heading} · {title}"), entries);
             }
             let mut subtitle = Vec::new();
-            if let Some(term) = &decl.term {
-                subtitle.push(
-                    concept::coverage_mark(term.status == TermStatus::Defined || !card.defined_by.is_empty()),
-                );
-                subtitle.push(text(" "));
-            }
             if let Some(p) = &decl.provision {
                 if matches!(p.instrument.kind, horei_api::SourceKind::AdminGuidance | horei_api::SourceKind::CaseLaw) {
                     subtitle.push(leaf_pill(LeafPillArgs {
@@ -2156,61 +2183,36 @@ async fn route() {
                     Ok(None) => break 'view_form note(&format!("{}: {name}", t("notFound"))),
                     Err(e) => break 'view_form note(&e),
                 }
+                match d.interpret(&[name], |i| i.relational(name)) {
+                    Ok(Some(params)) => {
+                        let kinds: BTreeMap<u64, String> =
+                            search::param(query, "ent")
+                                .and_then(|s| serde_json::from_str(&s).ok())
+                                .unwrap_or_default();
+                        break 'view_form relational::form(
+                            d,
+                            name,
+                            &concept_title,
+                            params,
+                            form_inputs.clone(),
+                            kinds,
+                        );
+                    },
+                    Ok(None) => { },
+                    Err(e) => break 'view_form leaf_pre(LeafPreArgs { text: e }).root,
+                }
                 let schema = match d.interpret(&[name], |i| i.form(name)) {
                     Ok(s) => s,
                     Err(e) => {
                         break 'view_form leaf_pre(LeafPreArgs { text: e.to_string() }).root;
                     },
                 };
-                let mut found: Vec<(String, String, String, Option<String>, bool, String)> = Vec::new();
-                {
-                    let labels = field_labels(&schema);
-                    let mut todo: Vec<(&FormField, String, String, Option<String>, bool)> =
-                        schema
-                            .iter()
-                            .zip(labels)
-                            .map(|(f, l)| (f, f.name.clone(), l, None, false))
-                            .rev()
-                            .collect();
-                    while let Some((f, path, label, parent, list)) = todo.pop() {
-                        let (mut kind, mut path, mut list) = (&f.kind, path, list);
-                        loop {
-                            match kind {
-                                FieldKind::Option { inner } => {
-                                    kind = &inner.kind;
-                                    path.push('?');
-                                },
-                                FieldKind::List { elem } => {
-                                    kind = &elem.kind;
-                                    path.push_str("[]");
-                                    list = true;
-                                },
-                                _ => break,
-                            }
-                        }
-                        let FieldKind::Record { ty, fields, party, term } = kind else {
-                            continue
-                        };
-                        let mut parent = parent;
-                        if *party && !f.aspect {
-                            let l = letter(found.len());
-                            let role = term.as_ref().map(concept::term_name).unwrap_or_else(|| label.clone());
-                            found.push((path.clone(), l.clone(), role, parent.clone(), list, ty.clone()));
-                            parent = Some(l);
-                        }
-                        for (sub, l) in fields.iter().zip(field_labels(fields)).rev() {
-                            todo.push((sub, format!("{path}.{}", sub.name), l, parent.clone(), list));
-                        }
-                    }
-                }
                 let state = Rc::new(FormState { inputs: RefCell::new(BTreeMap::new()) });
                 let asked = Rc::new(Asked::default());
-                *asked.parties.borrow_mut() = found.iter().map(|p| (p.0.clone(), p.1.clone())).collect();
-                let me_key = format!("horei-me:{name}");
                 let result_slot = stack(vec![]);
                 let fields = stack(vec![]);
                 let refresh: Rc<dyn Fn()> = {
-                    let (d, state, result_slot, fields, name, asked, me_key, schema) =
+                    let (d, state, result_slot, fields, name, asked) =
                         (
                             d.clone(),
                             state.clone(),
@@ -2218,52 +2220,9 @@ async fn route() {
                             fields.clone(),
                             name.to_string(),
                             asked.clone(),
-                            me_key.clone(),
-                            schema.clone(),
                         );
                     Rc::new(move || {
                         let inputs = state.inputs.borrow();
-                        if let Some((p, ty)) =
-                            js::local_get(
-                                &me_key,
-                            ).and_then(|s| serde_json::from_str::<(String, String)>(&s).ok()) {
-                            let segs: Vec<&str> = p.split('.').collect();
-                            let mut value = inputs.get(segs[0]);
-                            let mut field = schema.iter().find(|x| x.name == segs[0]);
-                            for seg in &segs[1..] {
-                                value = match value {
-                                    Some(Value::Record { fields, .. }) => fields.get(*seg),
-                                    _ => None,
-                                };
-                                field = match field.map(|x| &x.kind) {
-                                    Some(FieldKind::Record { fields, .. }) => fields
-                                        .iter()
-                                        .find(|x| x.name == *seg),
-                                    _ => None,
-                                };
-                            }
-                            if let Some(v) = value {
-                                js::local_set(
-                                    &format!("horei-profile:{ty}"),
-                                    Some(&serde_json::to_string(v).unwrap_or_default()),
-                                );
-                                if let (
-                                    Value::Record { fields: values, .. },
-                                    Some(FieldKind::Record { fields: subs, .. }),
-                                ) =
-                                    (v, field.map(|x| &x.kind)) {
-                                    for sub in subs.iter().filter(|x| x.aspect) {
-                                        if let (FieldKind::Record { ty, .. }, Some(av)) =
-                                            (&sub.kind, values.get(&sub.name)) {
-                                            js::local_set(
-                                                &format!("horei-profile:{ty}"),
-                                                Some(&serde_json::to_string(av).unwrap_or_default()),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         js::set_hash_quietly(&if inputs.is_empty() {
                             form_href(&name)
                         } else {
@@ -2348,126 +2307,13 @@ async fn route() {
                 asked.loading.set(false);
                 refresh();
                 let mut out = vec![page_title(PageTitleArgs {
-                    title: t("form"),
+                    title: if js::locale_en() {
+                        format!("Evaluate {concept_title}")
+                    } else {
+                        format!("{concept_title}の判定")
+                    },
                     subtitle: None,
                 }).root];
-                if !found.is_empty() {
-                    let en = js::locale_en();
-                    let me: Option<(String, String)> =
-                        js::local_get(&me_key).and_then(|s| serde_json::from_str(&s).ok());
-                    let mut rows = Vec::new();
-                    for (template, letter, role, parent, list, ty) in &found {
-                        let desc = if en {
-                            format!(
-                                "{role}{}{}",
-                                parent.as_ref().map(|p| format!(" of {p}")).unwrap_or_default(),
-                                if *list {
-                                    ", one for each"
-                                } else {
-                                    ""
-                                }
-                            )
-                        } else {
-                            format!(
-                                "{}{role}{}",
-                                parent.as_ref().map(|p| format!("{p}の")).unwrap_or_default(),
-                                if *list {
-                                    "（それぞれ）"
-                                } else {
-                                    ""
-                                }
-                            )
-                        };
-                        let mut row = vec![text(&format!("{letter} — {desc}"))];
-                        if !list && !template.contains('?') {
-                            let mine = me.as_ref().is_some_and(|(p, _)| p == template);
-                            if mine {
-                                row.push(text(" "));
-                                row.push(note_inline(&t("you")));
-                            }
-                            let button = input_button(InputButtonArgs {
-                                text: t(if mine {
-                                    "notMe"
-                                } else {
-                                    "thisIsMe"
-                                }),
-                                primary: false,
-                            }).root;
-                            let (state, me_key, schema, template, ty, name) =
-                                (
-                                    state.clone(),
-                                    me_key.clone(),
-                                    schema.clone(),
-                                    template.clone(),
-                                    ty.clone(),
-                                    name.to_string(),
-                                );
-                            js::on(&button, "click", move |_| {
-                                if mine {
-                                    js::local_set(&me_key, None);
-                                } else {
-                                    js::local_set(
-                                        &me_key,
-                                        Some(&serde_json::to_string(&(&template, &ty)).unwrap_or_default()),
-                                    );
-                                    let profile: Option<Value> =
-                                        js::local_get(
-                                            &format!("horei-profile:{ty}"),
-                                        ).and_then(|s| serde_json::from_str(&s).ok());
-                                    if let Some(profile) = profile {
-                                        let segs: Vec<&str> = template.split('.').collect();
-                                        let mut types = Vec::new();
-                                        let mut level: &[FormField] = &schema;
-                                        for seg in &segs[..segs.len() - 1] {
-                                            let Some(FieldKind::Record { ty, fields, .. }) =
-                                                level.iter().find(|x| x.name == *seg).map(|x| &x.kind) else {
-                                                    break
-                                                };
-                                            types.push(ty.clone());
-                                            level = fields;
-                                        }
-                                        let mut inputs = state.inputs.borrow_mut();
-                                        if segs.len() == 1 {
-                                            inputs.insert(segs[0].to_string(), profile);
-                                        } else if types.len() == segs.len() - 1 {
-                                            let mut cur = inputs.entry(segs[0].to_string()).or_insert(Value::Record {
-                                                ty: types[0].clone(),
-                                                fields: BTreeMap::new(),
-                                            });
-                                            for (i, seg) in segs[1..].iter().enumerate() {
-                                                let Value::Record { fields, .. } = cur else {
-                                                    break
-                                                };
-                                                if i + 2 == segs.len() {
-                                                    fields.insert(seg.to_string(), profile);
-                                                    break;
-                                                }
-                                                cur = fields.entry(seg.to_string()).or_insert(Value::Record {
-                                                    ty: types[i + 1].clone(),
-                                                    fields: BTreeMap::new(),
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                                let inputs = state.inputs.borrow();
-                                js::set_hash_quietly(
-                                    &with_param(
-                                        form_href(&name),
-                                        "in",
-                                        &serde_json::to_string(&*inputs).unwrap_or_default(),
-                                    ),
-                                    false,
-                                );
-                                wasm_bindgen_futures::spawn_local(route());
-                            });
-                            row.push(text(" "));
-                            row.push(button);
-                        }
-                        rows.push(par(row));
-                    }
-                    out.push(section(&t("parties"), stack(rows)));
-                }
                 out.push(fields);
                 out.push(result_slot);
                 break 'view_form stack(out);
@@ -2891,13 +2737,6 @@ fn t(key: &str) -> String {
                 "Concept"
             } else {
                 "概念"
-            }
-        },
-        "encoded" => {
-            if en {
-                "encoded"
-            } else {
-                "符号化済み"
             }
         },
         "interpretations" => {
@@ -3590,6 +3429,10 @@ fn value_text(value: &Value) -> String {
         Value::Record { fields, .. } => format!(
             "{{{}}}",
             fields.iter().map(|(name, value)| format!("{name}: {}", value_text(value))).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Table { rows } => format!(
+            "{{{}}}",
+            rows.iter().map(|r| format!("{:?}: {}", r.args, value_text(&r.value))).collect::<Vec<_>>().join(", ")
         ),
     };
 }

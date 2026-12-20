@@ -20,10 +20,10 @@ pub const VIEW: &str = "令和六年改正";
 fn decl(name: &str, body: Expr, deps: &[&str], source: &str, path: Option<&str>) -> DeclExport {
     return DeclExport {
         applies: None,
-        aspects: vec![],
         defines: vec![],
         deps: deps.iter().map(|d| d.to_string()).collect(),
         doc: Some(format!("doc of {name}")),
+        entity: false,
         ir: Some(Decl::Function {
             params: vec![Param {
                 name: "x".into(),
@@ -37,6 +37,8 @@ fn decl(name: &str, body: Expr, deps: &[&str], source: &str, path: Option<&str>)
         module: "Law.L1".into(),
         name: name.into(),
         party: false,
+        parents: vec![],
+        situation: false,
         provision: path.map(|p| Provision {
             instrument: instrument(),
             article: p.into(),
