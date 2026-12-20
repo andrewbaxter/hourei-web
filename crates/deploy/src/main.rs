@@ -430,7 +430,6 @@ async fn sanitize(store: &Store, registry: &Registry, local: Option<&Path>) -> R
     return Ok(());
 }
 
-#[allow(clippy::large_enum_variant)]
 enum Store {
     File(FileStore),
     Gcs(gcs::Bucket, String, adastra::gcs::GcsStore),

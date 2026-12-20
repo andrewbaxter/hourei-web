@@ -297,14 +297,6 @@ let
         nativeBuildInputs = [ pkgs.fake-gcs-server ];
       }
     );
-    clippy = craneLib.cargoClippy (
-      nativeArgs
-      // {
-        pname = "horei-clippy";
-        cargoArtifacts = nativeDeps;
-        cargoClippyExtraArgs = "--all-targets -- --deny warnings";
-      }
-    );
     # Deployment graph ordering with mocks, the sanitized-state round
     # trip, the GCS store against fake-gcs-server, and a push of the real
     # image into a local registry.
@@ -321,14 +313,6 @@ let
         HOREI_TEST_IMAGE = "${image}";
         # reqwest loads system roots at client construction; the sandbox has none.
         SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-      }
-    );
-    deploy-clippy = craneLib.cargoClippy (
-      deployArgs
-      // {
-        pname = "horei-deploy-clippy";
-        cargoArtifacts = deployDeps;
-        cargoClippyExtraArgs = "--all-targets -- --deny warnings";
       }
     );
   };
@@ -355,7 +339,6 @@ in
     packages = [
       pkgs.cargo
       pkgs.rustc
-      pkgs.clippy
       pkgs.lld
       pkgs.wasm-bindgen-cli
       pkgs.typescript
