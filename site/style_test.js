@@ -95,14 +95,9 @@ document.addEventListener("DOMContentLoaded", () => {
       panel.classList.remove(p.classHidden({}).value);
       panel.append(
         p.contDeclCard({
-          header: [
-            link("«銀行法».«登録義務を満たす»", "#concept"),
-            p.leafPill({ text: "def" }).root,
-            p.leafPillLink({ text: "判定フォーム", href: "#form" }).root,
-          ],
           body: p.leafCodeBlock({
             children: [
-              txt('@[provision "52_61_2/1"]\ndef '),
+              txt("def "),
               link("«登録義務を満たす»", "#concept"),
               txt(
                 " (p : «者») : Prop :=\n  «電子決済等代行業» p.«営む行為» → p.«第五十二条の六十一の二の登録を受けている»",

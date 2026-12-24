@@ -1107,32 +1107,9 @@
             "": (s) => {
               s.marginBottom = pM;
             },
-            " pre": (s) => {
-              s.marginTop = pXS;
-            },
           }),
         ],
-        children_: [
-          e(
-            "div",
-            {},
-            {
-              styles_: [
-                ss(uniq("decl_head"), {
-                  "": (s) => {
-                    s.fontSize = ".9rem";
-                    s.display = "flex";
-                    s.gap = pS;
-                    s.alignItems = "baseline";
-                    s.flexWrap = "wrap";
-                  },
-                }),
-              ],
-              children_: args.header,
-            },
-          ),
-          args.body,
-        ],
+        children_: [args.body],
       },
     ),
   });

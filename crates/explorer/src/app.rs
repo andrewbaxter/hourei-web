@@ -41,10 +41,10 @@ mod result_tests {
     }
 
     #[test]
-    fn shown_lean_drops_doc_comments() {
+    fn shown_lean_drops_docs_and_attributes() {
         let src =
-            "/-- 第一項: この法律は、\n  目的とする。 -/\n@[provision \"1\"]\nstructure «S» where\n  /-- 第二項 -/\n  «f» : Bool\n  «g» : Nat";
-        assert_eq!(super::without_docs(src), "@[provision \"1\"]\nstructure «S» where\n  «f» : Bool\n  «g» : Nat");
+            "/-- 第一項: この法律は、\n  目的とする。 -/\n@[provision \"1\", term \"a]b\"]\nstructure «S» where\n  /-- 第二項 -/\n  «f» : Bool\n  @[simp] «g» : Nat";
+        assert_eq!(super::shown_lean(src), "structure «S» where\n  «f» : Bool\n  «g» : Nat");
     }
 
     #[test]
@@ -509,33 +509,6 @@ fn link(text: &str, href: &str) -> El {
         href: href.into(),
         title: None,
     }).root;
-}
-
-fn link_lean(r: &Record, src: &str) -> Vec<El> {
-    let shown = without_docs(src);
-    let src: &str = &shown;
-    let self_name = r.decl.name.as_str();
-    let mut short_names: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for n in r.refs.iter().chain(r.decl.deps.iter()) {
-        short_names.entry(short(n)).or_default().insert(n);
-    }
-    let mut out = Vec::new();
-    let mut rest = src;
-    while let Some(start) = rest.find('«') {
-        let after = &rest[start..];
-        let Some(end) = after.find('»') else {
-            break
-        };
-        let token = &after[..end + '»'.len_utf8()];
-        out.push(text(&rest[..start]));
-        match short_names.get(token).filter(|c| c.len() == 1).and_then(|c| c.first()) {
-            Some(full) if *full != self_name => out.push(link(token, &concept_href(full))),
-            _ => out.push(text(token)),
-        }
-        rest = &after[end + '»'.len_utf8()..];
-    }
-    out.push(text(rest));
-    return out;
 }
 
 fn note(s: &str) -> El {
@@ -1691,29 +1664,43 @@ async fn route() {
                                                     break 'decl_card note(&format!("{name}?"));
                                                 };
                                                 let decl = &r.decl;
-                                                let name_link = leaf_link(LeafLinkArgs {
-                                                    text: String::new(),
-                                                    href: concept_href(name),
-                                                    title: None,
-                                                }).root;
-                                                name_link.append_child(&code(name)).unwrap();
-                                                let mut header = vec![name_link, leaf_pill(LeafPillArgs {
-                                                    text: decl.kind.clone(),
-                                                    title: None,
-                                                }).root];
-                                                if matches!(decl.ir, Some(Decl::Function { .. })) {
-                                                    header.push(leaf_pill_link(LeafPillLinkArgs {
-                                                        text: t("form"),
-                                                        href: form_href(name),
-                                                    }).root);
-                                                }
                                                 let src = decl.source.clone().unwrap_or_else(|| decl.type_.clone());
-                                                break 'decl_card cont_decl_card(ContDeclCardArgs {
-                                                    header: header,
-                                                    body: leaf_code_block(
-                                                        LeafCodeBlockArgs { children: link_lean(&r, &src) },
-                                                    ).root,
-                                                }).root;
+                                                let shown = shown_lean(&src);
+                                                let mut short_names: BTreeMap<&str, BTreeSet<&str>> =
+                                                    BTreeMap::new();
+                                                for n in r
+                                                    .refs
+                                                    .iter()
+                                                    .chain(r.decl.deps.iter())
+                                                    .chain([&r.decl.name]) {
+                                                    short_names.entry(short(n)).or_default().insert(n);
+                                                }
+                                                let mut out = Vec::new();
+                                                let mut rest = shown.as_str();
+                                                while let Some(start) = rest.find('«') {
+                                                    let after = &rest[start..];
+                                                    let Some(end) = after.find('»') else {
+                                                        break
+                                                    };
+                                                    let token = &after[..end + '»'.len_utf8()];
+                                                    out.push(text(&rest[..start]));
+                                                    match short_names
+                                                        .get(token)
+                                                        .filter(|c| c.len() == 1)
+                                                        .and_then(|c| c.first()) {
+                                                        Some(full) => out.push(link(token, &concept_href(full))),
+                                                        None => out.push(text(token)),
+                                                    }
+                                                    rest = &after[end + '»'.len_utf8()..];
+                                                }
+                                                out.push(text(rest));
+                                                break 'decl_card cont_decl_card(
+                                                    ContDeclCardArgs {
+                                                        body: leaf_code_block(
+                                                            LeafCodeBlockArgs { children: out },
+                                                        ).root,
+                                                    },
+                                                ).root;
                                             };
                                             panel3.append_child(&card).unwrap();
                                         }
@@ -2057,16 +2044,6 @@ async fn route() {
             if let Some(e) = &decl.ir_error {
                 out.push(par(vec![text(&format!("{}: ", t("noIr"))), code(e)]));
             }
-            let src = decl.source.clone().unwrap_or_else(|| decl.type_.clone());
-            out.push(
-                section(
-                    &t("source"),
-                    leaf_code_block(LeafCodeBlockArgs { children: link_lean(&record, &src) }).root,
-                ),
-            );
-            out.push(
-                note(&format!("{}{}", decl.module, decl.range.map(|(a, _)| format!(":{a}")).unwrap_or_default())),
-            );
             stack(out)
         },
         Some("applied-by") if parts.len() >= 3 => 'view_edges: {
@@ -2529,6 +2506,64 @@ enum Shown {
     Conflict(horei_api::Conflict),
     NotBuilt,
     View(Option<String>),
+}
+
+fn shown_lean(src: &str) -> String {
+    let mut out = String::new();
+    let mut rest = src;
+    loop {
+        let doc = rest.find("/--");
+        let attr = rest.find("@[");
+        let (start, end) = match (doc, attr) {
+            (Some(d), a) if a.is_none_or(|a| d < a) => {
+                let Some(len) = rest[d..].find("-/") else {
+                    break
+                };
+                (d, d + len + "-/".len())
+            },
+            (_, Some(a)) => {
+                let mut in_str = false;
+                let mut escaped = false;
+                let mut close = None;
+                for (i, c) in rest[a + "@[".len()..].char_indices() {
+                    if in_str {
+                        if escaped {
+                            escaped = false;
+                        } else if c == '\\' {
+                            escaped = true;
+                        } else if c == '"' {
+                            in_str = false;
+                        }
+                    } else if c == '"' {
+                        in_str = true;
+                    } else if c == ']' {
+                        close = Some(a + "@[".len() + i + 1);
+                        break;
+                    }
+                }
+                let Some(close) = close else {
+                    break
+                };
+                (a, close)
+            },
+            _ => break,
+        };
+        let line_start = rest[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let mut end = end;
+        let blank_before = rest[line_start .. start].trim().is_empty();
+        let tail = &rest[end..];
+        let line_end = tail.find('\n').unwrap_or(tail.len());
+        if blank_before && tail[..line_end].trim().is_empty() {
+            out.push_str(&rest[..line_start]);
+            end += (line_end + 1).min(tail.len());
+        } else {
+            out.push_str(&rest[..start]);
+            end += tail.len() - tail.trim_start_matches([' ', '\t']).len();
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    return out;
 }
 
 fn stack(children: Vec<El>) -> El {
@@ -3407,28 +3442,4 @@ fn with_param(href: String, key: &str, value: &str) -> String {
         '?'
     };
     return format!("{href}{sep}{key}={}", js_sys::encode_uri_component(value));
-}
-
-fn without_docs(src: &str) -> String {
-    let mut out = String::new();
-    let mut rest = src;
-    while let Some(start) = rest.find("/--") {
-        let Some(len) = rest[start..].find("-/") else {
-            break
-        };
-        let line_start = rest[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
-        let mut end = start + len + "-/".len();
-        let blank_before = rest[line_start .. start].trim().is_empty();
-        let tail = &rest[end..];
-        let line_end = tail.find('\n').unwrap_or(tail.len());
-        if blank_before && tail[..line_end].trim().is_empty() {
-            out.push_str(&rest[..line_start]);
-            end += (line_end + 1).min(tail.len());
-        } else {
-            out.push_str(&rest[..start]);
-        }
-        rest = &rest[end..];
-    }
-    out.push_str(rest);
-    return out;
 }

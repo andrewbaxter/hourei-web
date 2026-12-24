@@ -56,7 +56,7 @@ fn main() {
     Func { name: "contTocRoot", args: &[("children", ArrEl)], rets: &[] },
     Func { name: "contStatuteElement", args: &[("status", Str), ("id", OptStr), ("button", OptEl), ("title", OptStr), ("text", OptEl), ("pills", ArrEl), ("anchor", OptEl), ("selected", Bool), ("panel", OptEl), ("children", ArrEl)], rets: &[] },
     Func { name: "contLeanPanel", args: &[], rets: &[] },
-    Func { name: "contDeclCard", args: &[("header", ArrEl), ("body", El)], rets: &[] },
+    Func { name: "contDeclCard", args: &[("body", El)], rets: &[] },
     Func { name: "contFormField", args: &[("context", OptStr), ("heading", El), ("details", ArrEl), ("control", El), ("path", Str)], rets: &[] },
     Func { name: "leafQuoteText", args: &[("text", Str)], rets: &[] },
     Func { name: "inputSelect", args: &[("values", ArrStr), ("labels", ArrStr), ("unknownLabel", OptStr)], rets: &[] },
