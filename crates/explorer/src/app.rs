@@ -938,6 +938,251 @@ fn render_field(
             }
             sel
         },
+        FieldKind::Sum { left, right } => {
+            let side_val: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+            let mode: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+            let subs = [stack(vec![]), stack(vec![])];
+            for sub in &subs {
+                js::set_hidden(sub, true);
+            }
+            let emit: Rc<dyn Fn()> = {
+                let (set, side_val, mode) = (set.clone(), side_val.clone(), mode.clone());
+                Rc::new(move || {
+                    let name = mode.borrow().clone();
+                    if name.is_empty() {
+                        return set(None);
+                    }
+                    return set(Some(Value::Ctor {
+                        ty: horei_eval::SUM.into(),
+                        name: name,
+                        args: vec![side_val.borrow().clone().unwrap_or(Value::Unknown)],
+                    }));
+                })
+            };
+            let side_label = |g: &FormField, fallback: &str| -> String {
+                let direct: Vec<&horei_api::FieldTerm> = g.terms.iter().filter(|x| x.direct).collect();
+                return match direct.as_slice() {
+                    [only] => concept::term_name(&only.term),
+                    _ => match &g.kind {
+                        FieldKind::Record { ty, .. } | FieldKind::Enum { ty, .. } => concept::bare_name(
+                            ty,
+                        ).to_string(),
+                        FieldKind::Ref { kind, .. } => concept::bare_name(kind).to_string(),
+                        _ => t(fallback),
+                    },
+                };
+            };
+            let sel = {
+                let (subs, mode, emit) = (subs.clone(), mode.clone(), emit.clone());
+                select(
+                    &[
+                        (left.name.as_str(), side_label(left, "sumLeft")),
+                        (right.name.as_str(), side_label(right, "sumRight")),
+                    ],
+                    true,
+                    move |v| {
+                        js::set_hidden(&subs[0], v != "inl");
+                        js::set_hidden(&subs[1], v != "inr");
+                        *mode.borrow_mut() = if v == "inl" || v == "inr" {
+                            v
+                        } else {
+                            String::new()
+                        };
+                        emit();
+                    },
+                )
+            };
+            let initial_side = match &initial {
+                Some(Value::Ctor { name, args, .. }) if name == "inl" || name == "inr" => Some(
+                    (name.clone(), args.first().cloned()),
+                ),
+                _ => None,
+            };
+            for (sub, g) in subs.iter().zip([&**left, &**right]) {
+                let side_set: Setter = {
+                    let (side_val, emit, mode, name) =
+                        (side_val.clone(), emit.clone(), mode.clone(), g.name.clone());
+                    Rc::new(move |v| {
+                        if *mode.borrow() != name {
+                            return;
+                        }
+                        *side_val.borrow_mut() = v;
+                        emit();
+                    })
+                };
+                let side_initial = match &initial_side {
+                    Some((name, v)) if *name == g.name => v.as_ref(),
+                    _ => None,
+                };
+                let sub_label = side_label(g, if g.name == "inl" {
+                    "sumLeft"
+                } else {
+                    "sumRight"
+                });
+                if let Some((name, _)) = &initial_side {
+                    *mode.borrow_mut() = name.clone();
+                }
+                sub.append_child(&render_field(d, asked, g, &Scope {
+                    names: scope.names.iter().cloned().chain([sub_label]).collect(),
+                    ..scope.clone()
+                }, &format!("{path}.{}", g.name), side_initial, side_set)).unwrap();
+            }
+            if let Some((name, _)) = &initial_side {
+                js::set_input_value(&sel, name);
+                js::set_hidden(&subs[0], name != "inl");
+                js::set_hidden(&subs[1], name != "inr");
+                *mode.borrow_mut() = name.clone();
+                emit();
+            }
+            cont_control_group(ContControlGroupArgs { children: vec![sel, subs[0].clone(), subs[1].clone()] }).root
+        },
+        FieldKind::Table { args, value } => {
+            let rows: Rc<RefCell<Vec<(Vec<Option<Value>>, Option<Value>)>>> =
+                Rc::new(RefCell::new(Vec::new()));
+            let known = Rc::new(RefCell::new(false));
+            let editor = cont_list_editor(ContListEditorArgs { add_label: t("add") });
+            js::set_hidden(&editor.root, true);
+            let arg_of = |v: &Value| -> Option<horei_api::AppArg> {
+                if let Some(id) = relational::ref_id(v) {
+                    return Some(horei_api::AppArg::Ref(id));
+                }
+                if matches!(v, Value::Unknown) {
+                    return None;
+                }
+                return serde_json::to_string(v).ok().map(horei_api::AppArg::Value);
+            };
+            let emit: Rc<dyn Fn()> = {
+                let (set, rows, known) = (set.clone(), rows.clone(), known.clone());
+                Rc::new(move || {
+                    if !*known.borrow() {
+                        return set(None);
+                    }
+                    let mut out = Vec::new();
+                    for (args, v) in rows.borrow().iter() {
+                        let Some(args) =
+                            args.iter().map(|a| a.as_ref().and_then(arg_of)).collect::<Option<Vec<_>>>() else {
+                                continue;
+                            };
+                        out.push(horei_api::TableRow {
+                            args: args,
+                            value: v.clone().unwrap_or(Value::Unknown),
+                        });
+                    }
+                    return set(Some(Value::Table { rows: out }));
+                })
+            };
+            let redraw: Redraw = Rc::new(RefCell::new(None));
+            {
+                let scope = Scope {
+                    names: context.to_vec(),
+                    ..scope.clone()
+                };
+                let (d, asked, args, value, f_name, path, rows, emit, redraw_ref, items_el) =
+                    (
+                        d.clone(),
+                        asked.clone(),
+                        args.clone(),
+                        (**value).clone(),
+                        f.name.clone(),
+                        path.to_string(),
+                        rows.clone(),
+                        emit.clone(),
+                        redraw.clone(),
+                        editor.items.clone(),
+                    );
+                let f = Rc::new(move || {
+                    items_el.set_inner_html("");
+                    let n = rows.borrow().len();
+                    for i in 0 .. n {
+                        let mut kids = Vec::new();
+                        let arg_labels = field_labels(&args);
+                        for (j, (arg, arg_label)) in args.iter().zip(&arg_labels).enumerate() {
+                            let (rows_j, emit_j) = (rows.clone(), emit.clone());
+                            let set_j: Setter = Rc::new(move |v| {
+                                if let Some((slots, _)) = rows_j.borrow_mut().get_mut(i) {
+                                    if let Some(slot) = slots.get_mut(j) {
+                                        *slot = v;
+                                    }
+                                }
+                                emit_j();
+                            });
+                            let current = rows.borrow()[i].0.get(j).cloned().flatten();
+                            kids.push(render_field(&d, &asked, arg, &Scope {
+                                names: scope.names.iter().cloned().chain([arg_label.clone()]).collect(),
+                                ..scope.clone()
+                            }, &format!("{path}[{i}].{j}"), current.as_ref(), set_j));
+                        }
+                        let (rows_v, emit_v) = (rows.clone(), emit.clone());
+                        let set_v: Setter = Rc::new(move |v| {
+                            if let Some((_, slot)) = rows_v.borrow_mut().get_mut(i) {
+                                *slot = v;
+                            }
+                            emit_v();
+                        });
+                        let mut sub = value.clone();
+                        sub.name = format!("{f_name}[{i}]");
+                        let current = rows.borrow()[i].1.clone();
+                        let sub_label = field_labels(std::slice::from_ref(&sub)).remove(0);
+                        kids.push(render_field(&d, &asked, &sub, &Scope {
+                            names: scope.names.iter().cloned().chain([sub_label]).collect(),
+                            ..scope.clone()
+                        }, &format!("{path}[{i}]"), current.as_ref(), set_v));
+                        let row = cont_list_row(ContListRowArgs {
+                            remove_label: t("remove"),
+                            body: stack(kids),
+                        });
+                        let (rows_r, emit_r, redraw_r) = (rows.clone(), emit.clone(), redraw_ref.clone());
+                        js::on(&row.remove, "click", move |_| {
+                            rows_r.borrow_mut().remove(i);
+                            if let Some(r) = redraw_r.borrow().clone() {
+                                r();
+                            }
+                            emit_r();
+                        });
+                        items_el.append_child(&row.root).unwrap();
+                    }
+                });
+                *redraw.borrow_mut() = Some(f);
+            }
+            {
+                let (rows, emit, redraw, n) = (rows.clone(), emit.clone(), redraw.clone(), args.len());
+                js::on(&editor.add, "click", move |_| {
+                    rows.borrow_mut().push((vec![
+                        None;
+                        n
+                    ], None));
+                    if let Some(r) = redraw.borrow().clone() {
+                        r();
+                    }
+                    emit();
+                });
+            }
+            let sel = {
+                let (root, known, emit) = (editor.root.clone(), known.clone(), emit.clone());
+                select(&[("known", t("known"))], true, move |v| {
+                    *known.borrow_mut() = v == "known";
+                    js::set_hidden(&root, v != "known");
+                    emit();
+                })
+            };
+            if let Some(Value::Table { rows: initial_rows }) = initial {
+                js::set_input_value(&sel, "known");
+                js::set_hidden(&editor.root, false);
+                *known.borrow_mut() = true;
+                *rows.borrow_mut() = initial_rows.into_iter().map(|r| {
+                    let args = r.args.iter().map(|a| match a {
+                        horei_api::AppArg::Ref(id) => Some(relational::ref_value(*id)),
+                        horei_api::AppArg::Value(s) => serde_json::from_str::<Value>(s).ok(),
+                    }).collect();
+                    return (args, Some(r.value));
+                }).collect();
+                if let Some(r) = redraw.borrow().clone() {
+                    r();
+                }
+                emit();
+            }
+            cont_control_group(ContControlGroupArgs { children: vec![sel, editor.root] }).root
+        },
         FieldKind::Record { ty, fields, term } => {
             let index =
                 path
@@ -2985,6 +3230,20 @@ fn t(key: &str) -> String {
                 "present"
             } else {
                 "あり"
+            }
+        },
+        "sumLeft" => {
+            if en {
+                "the former"
+            } else {
+                "前者"
+            }
+        },
+        "sumRight" => {
+            if en {
+                "the latter"
+            } else {
+                "後者"
             }
         },
         "add" => {

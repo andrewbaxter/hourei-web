@@ -20,6 +20,7 @@ pub const VIEW: &str = "令和六年改正";
 fn decl(name: &str, body: Expr, deps: &[&str], source: &str, path: Option<&str>) -> DeclExport {
     return DeclExport {
         applies: None,
+        defaulted: vec![],
         defines: vec![],
         deps: deps.iter().map(|d| d.to_string()).collect(),
         doc: Some(format!("doc of {name}")),
