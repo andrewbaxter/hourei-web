@@ -119,6 +119,7 @@ struct Form {
     parties: El,
     questions: El,
     result: El,
+    roots: Vec<String>,
     shown: RefCell<Vec<String>>,
 }
 
@@ -147,6 +148,7 @@ pub(super) fn form(
     params: Vec<RelParam>,
     initial: BTreeMap<String, Value>,
     kinds: BTreeMap<u64, String>,
+    invariants: Vec<String>,
 ) -> El {
     let ents = Rc::new(Entities {
         kinds: RefCell::new(kinds),
@@ -193,6 +195,7 @@ pub(super) fn form(
         questions: stack(vec![]),
         parties: stack(vec![]),
         result: stack(vec![]),
+        roots: std::iter::once(name.to_string()).chain(invariants).collect(),
         me_key: format!("horei-me:{name}"),
     });
     let refresh_slot: Redraw = Rc::new(RefCell::new(None));
@@ -215,7 +218,8 @@ pub(super) fn form(
                 js::local_set(PROFILE, Some(&serde_json::to_string(&profile).unwrap_or_default()));
             }
             js::set_hash_quietly(&this.href(), false);
-            let r = this.d.interpret(&[&this.name], |i| i.evaluate(&this.name, &this.inputs.borrow()));
+            let roots: Vec<&str> = this.roots.iter().map(String::as_str).collect();
+            let r = this.d.interpret(&roots, |i| i.evaluate(&this.name, &this.inputs.borrow()));
             this.result.set_inner_html("");
             let ev = match r {
                 Ok(ev) => ev,
@@ -224,6 +228,22 @@ pub(super) fn form(
                     return;
                 },
             };
+            let violations: Vec<horei_eval::InvariantResult> =
+                this
+                    .d
+                    .interpret(&roots, |i| i.check_invariants(&this.name, &this.inputs.borrow()))
+                    .map(|v| v.into_iter().filter(|c| !c.holds).collect())
+                    .unwrap_or_default();
+            for v in &violations {
+                let who: Vec<String> = v.args.iter().map(|(_, id)| this.ents.label(*id)).collect();
+                let what = concept::bare_name(&v.decl);
+                let msg = if en {
+                    format!("The facts contradict each other: {what} does not hold for {}", who.join(", "))
+                } else {
+                    format!("事実が互いに矛盾しています：{}について「{what}」が成り立ちません", who.join("、"))
+                };
+                this.result.append_child(&note(&msg)).unwrap();
+            }
             let mut roots: Vec<InputPath> = answered(&this.inputs.borrow()).into_iter().map(|a| a.0).collect();
             roots.extend(ev.next.iter().filter_map(|p| {
                 let i = p.0.iter().position(|s| matches!(s, PathSeg::App(_)))?;
@@ -446,10 +466,12 @@ pub(super) fn form(
                 (None, Value::None) => format!("{}: {}", t("result"), t("notApplicable")),
                 (None, value) => format!("{}: {}", t("result"), value_text(value)),
             };
-            this.result.append_child(&leaf_result_box(LeafResultBoxArgs {
-                state: state_s.into(),
-                title: title,
-            }).root).unwrap();
+            if violations.is_empty() {
+                this.result.append_child(&leaf_result_box(LeafResultBoxArgs {
+                    state: state_s.into(),
+                    title: title,
+                }).root).unwrap();
+            }
         })
     };
     *refresh_slot.borrow_mut() = Some(refresh.clone());

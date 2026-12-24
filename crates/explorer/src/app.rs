@@ -200,6 +200,7 @@ struct Data {
     dir: String,
     facts: RefCell<Option<Rc<Facts>>>,
     index: Json,
+    invariants: RefCell<Option<Rc<BTreeMap<String, Vec<String>>>>>,
     loaded: RefCell<Loaded>,
     registered: Vec<Instrument>,
     search: RefCell<Option<Rc<search::Index>>>,
@@ -1519,6 +1520,7 @@ async fn route() {
                 index: index,
                 decls: decls,
                 facts: RefCell::new(None),
+                invariants: RefCell::new(None),
                 loaded: RefCell::new(Loaded::default()),
                 articles: RefCell::new(BTreeMap::new()),
                 card_pages: RefCell::new(BTreeMap::new()),
@@ -2362,6 +2364,15 @@ async fn route() {
                 let name: &str = &parts[1];
                 let ensured: Result<(), JsValue> = async {
                     d.ensure(&[name], true).await?;
+                    if d.invariants.borrow().is_none() {
+                        let text =
+                            js::fetch_text(
+                                &content_url(&format!("{}{}", d.dir, horei_search::decls::INVARIANTS)),
+                            ).await?;
+                        let invariants =
+                            horei_search::decls::invariants_from_json(&text).map_err(|e| JsValue::from_str(&e))?;
+                        *d.invariants.borrow_mut() = Some(Rc::new(invariants));
+                    }
                     if d.facts.borrow().is_some() {
                         return Ok(());
                     }
@@ -2385,6 +2396,27 @@ async fn route() {
                             search::param(query, "ent")
                                 .and_then(|s| serde_json::from_str(&s).ok())
                                 .unwrap_or_default();
+                        let mut invariants: Vec<String> = Vec::new();
+                        if let Some(index) = d.invariants.borrow().clone() {
+                            for p in &params {
+                                let horei_api::RelParam::Situation { ty, .. } = p else {
+                                    continue;
+                                };
+                                let mut types = vec![ty.clone()];
+                                if let Some(r) = d.decl(ty) {
+                                    types.extend(r.decl.parents.iter().cloned());
+                                }
+                                for ty in types {
+                                    invariants.extend(index.get(&ty).into_iter().flatten().cloned());
+                                }
+                            }
+                        }
+                        invariants.sort();
+                        invariants.dedup();
+                        let names: Vec<&str> = invariants.iter().map(String::as_str).collect();
+                        if let Err(e) = d.ensure(&names, true).await {
+                            break 'view_form note(&js::error_text(&e));
+                        }
                         break 'view_form relational::form(
                             d,
                             name,
@@ -2392,6 +2424,7 @@ async fn route() {
                             params,
                             form_inputs.clone(),
                             kinds,
+                            invariants,
                         );
                     },
                     Ok(None) => { },
